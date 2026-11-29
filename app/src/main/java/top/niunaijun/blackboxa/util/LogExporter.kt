@@ -63,7 +63,7 @@ object LogExporter {
             val header = StringBuilder()
                 .append("TwinSpace log export — ")
                 .append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
-                .append("\nTags: TS_BOOT, TS_ACCT\n")
+                .append("\nTags: TS_BOOT, TS_ACCT, TwinSpaceLaunch, AndroidRuntime, libc, System.err, BActivityThread\n")
             if (lines.isEmpty()) {
                 header.append("No TS_BOOT / TS_ACCT lines were captured — ")
                     .append("the log buffer may have been cleared, or the app ")
@@ -174,7 +174,15 @@ object LogExporter {
     }
 
     /**
-     * Reads the log buffer, keeping only TS_BOOT / TS_ACCT lines.
+     * Reads the log buffer, keeping only the diagnostic tags.
+     *
+     * TwinSpace, 2026-11-29: also captures TwinSpaceLaunch,
+     * AndroidRuntime, libc, System.err and BActivityThread. A native
+     * crash's "Fatal signal" line is logged by libc in the crashing
+     * process (not by the crash buffer's Java FATAL EXCEPTION), and
+     * AndroidRuntime/System.err carry the Java crash and stderr
+     * traces. The file stays app-private (getCacheDir) and this is
+     * a debug-only export -- nothing is uploaded anywhere.
      *
      * TwinSpace, 2026-11-28: capped to the most recent 800 lines.
      * The buffer holds hours of lines, and the exported file grows
@@ -186,9 +194,9 @@ object LogExporter {
     private fun readLogLines(): List<String> {
         val out = ArrayList<String>()
         try {
-            // -s keeps only these two tags; -d dumps and exits.
+            // -s keeps only these tags; -d dumps and exits.
             val proc = Runtime.getRuntime().exec(
-                arrayOf("logcat", "-d", "-v", "time", "-s", "TS_BOOT", "TS_ACCT")
+                arrayOf("logcat", "-d", "-v", "time", "-s", "TS_BOOT", "TS_ACCT", "TwinSpaceLaunch", "AndroidRuntime", "libc", "System.err", "BActivityThread")
             )
             proc.inputStream.bufferedReader().useLines { seq ->
                 seq.forEach { line ->

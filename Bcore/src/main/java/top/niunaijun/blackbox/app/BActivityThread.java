@@ -1049,16 +1049,32 @@ public class BActivityThread extends IBActivityThread.Stub {
         try {
             for (ProviderInfo providerInfo : providers) {
                 try {
-                    if (processName.equals(providerInfo.processName) ||
-                            providerInfo.processName.equals(context.getPackageName()) || providerInfo.multiprocess) {
+                    // TwinSpace, 2026-11-29: install a provider ONLY
+                    // when its declared process matches THIS process.
+                    // The old condition also installed every
+                    // default-process provider (providerInfo.processName
+                    // == package name) into EVERY guest process, so
+                    // Play Store's main-process providers
+                    // (CachedPackageContentProvider,
+                    // SecurityHubContentProvider) ran inside
+                    // com.android.vending:background and threw
+                    // ClassCastException (svl -> awjt). Real Android
+                    // installs a provider at bind only when
+                    // providerInfo.processName equals the current
+                    // process name. Multiprocess providers are NOT
+                    // installed eagerly (they load on demand).
+                    if (processName != null && processName.equals(providerInfo.processName)) {
                         installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
+                        Log.e("TS_BOOT", "installProviders installed provider=" + providerInfo.name + " process=" + processName);
+                    } else {
+                        Log.e("TS_BOOT", "installProviders SKIPPED provider=" + providerInfo.name + " providerProcess=" + providerInfo.processName + " currentProcess=" + processName + (providerInfo.multiprocess ? " multiprocess" : ""));
                     }
                 } catch (SecurityException se) {
                     Slog.w(TAG, "SecurityException installing provider " + providerInfo.name + ": " + se.getMessage());
-                    
+
                 } catch (Throwable t) {
                     Slog.w(TAG, "Error installing provider " + providerInfo.name + ": " + t.getMessage());
-                    
+
                 }
             }
         } finally {
@@ -1178,9 +1194,18 @@ public class BActivityThread extends IBActivityThread.Stub {
                         Slog.w(TAG, "Skipping anti-detect ContentProvider: " + providerInfo.name);
                         continue;
                     }
-                    if (processName.equals(providerInfo.processName) ||
-                            providerInfo.processName.equals(context.getPackageName()) || providerInfo.multiprocess) {
+                    // TwinSpace, 2026-11-29: install a provider ONLY
+                    // when its declared process matches THIS process.
+                    // (Same reason as installProvidersWithErrorHandling:
+                    // default-process providers were installed into
+                    // every guest process and crashed the background
+                    // process. Multiprocess providers are NOT installed
+                    // eagerly -- they load on demand.)
+                    if (processName != null && processName.equals(providerInfo.processName)) {
                         installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
+                        Log.e("TS_BOOT", "installProviders installed provider=" + providerInfo.name + " process=" + processName);
+                    } else {
+                        Log.e("TS_BOOT", "installProviders SKIPPED provider=" + providerInfo.name + " providerProcess=" + providerInfo.processName + " currentProcess=" + processName + (providerInfo.multiprocess ? " multiprocess" : ""));
                     }
                 } catch (Throwable t) {
                     // TwinSpace: was an empty catch — a failing provider

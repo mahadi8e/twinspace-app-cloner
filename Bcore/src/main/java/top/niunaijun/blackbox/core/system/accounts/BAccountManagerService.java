@@ -1897,7 +1897,8 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                     + " hasAccount=" + (result != null && result.containsKey(AccountManager.KEY_ACCOUNT_NAME))
                     + " errorCode=" + (result != null ? result.getInt(AccountManager.KEY_ERROR_CODE, -1) : -1)
                     + " errorMsg=" + (result != null ? result.getString(AccountManager.KEY_ERROR_MESSAGE) : "null")
-                    + " keys=" + (result != null ? result.keySet() : "null"));
+                    + " keys=" + (result != null ? result.keySet() : "null")
+                    + " elapsedMs=" + (SystemClock.elapsedRealtime() - mCreationTime));
             Intent intent = null;
             if (result != null) {
                 boolean isSuccessfulConfirmCreds = result.getBoolean(
@@ -1998,6 +1999,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         @Override
         public void onRequestContinued() {
             mNumRequestContinued++;
+            // TwinSpace, 2026-11-29 (TS_ACCT): log it with the elapsed
+            // time since addAccount, like onResult/onError.
+            Log.d(TS_ACCT, "Session.onRequestContinued type=" + mAccountType + " elapsedMs=" + (SystemClock.elapsedRealtime() - mCreationTime));
         }
 
         @Override
@@ -2005,7 +2009,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             mNumErrors++;
             // TwinSpace, 2026-11-29 (TS_ACCT): onError was silent --
             // log it so a rejected/failed authenticator call shows.
-            Log.e(TS_ACCT, "Session.onError type=" + mAccountType + " code=" + errorCode + " msg=" + errorMessage);
+            Log.e(TS_ACCT, "Session.onError type=" + mAccountType + " code=" + errorCode + " msg=" + errorMessage + " elapsedMs=" + (SystemClock.elapsedRealtime() - mCreationTime));
             IAccountManagerResponse response = getResponseAndClose();
             if (response != null) {
                 if (Log.isLoggable(TAG, Log.VERBOSE)) {

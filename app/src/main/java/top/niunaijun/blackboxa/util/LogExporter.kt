@@ -1,12 +1,16 @@
 package top.niunaijun.blackboxa.util
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -45,11 +49,105 @@ object LogExporter {
     private const val MAX_CRASH_LINES = 150
 
     /**
-     * Writes the TS_BOOT / TS_ACCT lines to
+     * TwinSpace, 2026-11-29: wall-clock time when this process
+     * started. Only log lines newer than this are exported, so old
+     * crashes from previous sessions do not reappear (the crash
+     * buffer is not reliably cleared by `logcat -c`).
+     */
+    private val appStartWallMs: Long = run {
+        try {
+            System.currentTimeMillis() - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
+        } catch (e: Exception) {
+            0L
+        }
+    }
+
+    // "11-29 20:30:07.970" at the start of a `logcat -v time` line.
+    private val logTimeRegex = Regex("""^(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})""")
+    // "(21676):" — the pid in a `logcat -v time` line.
+    private val logPidRegex = Regex("""\((\d+)\):""")
+    // "handleBindApplication done pkg=... process=..." — maps a pid
+    // to its virtual process name, even after it exited.
+    private val bindDoneRegex = Regex("""\((\d+)\):.*handleBindApplication done pkg=\S+ process=(\S+)""")
+
+    /**
+     * True when [line] is newer than the app's start (or has no
+     * parseable timestamp, in which case it is kept — better to
+     * include a line than to lose it, e.g. the "beginning of"
+     * section headers).
+     */
+    private fun isNewerThanAppStart(line: String): Boolean {
+        if (appStartWallMs <= 0L) return true
+        val m = logTimeRegex.find(line) ?: return true
+        val (month, day, hour, min, sec, ms) = m.destructured
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.MONTH, month.toInt() - 1)
+            set(Calendar.DAY_OF_MONTH, day.toInt())
+            set(Calendar.HOUR_OF_DAY, hour.toInt())
+            set(Calendar.MINUTE, min.toInt())
+            set(Calendar.SECOND, sec.toInt())
+            set(Calendar.MILLISECOND, ms.toInt())
+        }
+        var t = cal.timeInMillis
+        // Year boundary: a Dec 31 line read on Jan 1 parses a year
+        // ahead; pull it back.
+        if (t > System.currentTimeMillis() + 2 * 60 * 60 * 1000L) {
+            cal.add(Calendar.YEAR, -1)
+            t = cal.timeInMillis
+        }
+        return t >= appStartWallMs - 2000L
+    }
+
+    /**
+     * Builds pid -> virtual process name from the currently running
+     * processes (ActivityManager) and from handleBindApplication
+     * "done" lines in [lines] (which also covers processes that
+     * already exited, e.g. a crashed :background).
+     */
+    private fun buildPidMap(context: Context, lines: List<String>): Map<Int, String> {
+        val map = HashMap<Int, String>()
+        try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.runningAppProcesses?.forEach { info ->
+                map[info.pid] = info.processName
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "getRunningAppProcesses failed: ${e.message}")
+        }
+        for (line in lines) {
+            val m = bindDoneRegex.find(line) ?: continue
+            val (pid, proc) = m.destructured
+            try {
+                map[pid.toInt()] = proc
+            } catch (e: Exception) {
+                // ignore a malformed pid
+            }
+        }
+        return map
+    }
+
+    /** Appends " [processName]" to [line] when its pid is known. */
+    private fun annotateLine(line: String, pidMap: Map<Int, String>): String {
+        val m = logPidRegex.find(line) ?: return line
+        val name = try {
+            pidMap[m.groupValues[1].toInt()]
+        } catch (e: Exception) {
+            null
+        } ?: return line
+        return "$line [$name]"
+    }
+
+    /**
+     * Writes the log lines to
      * getCacheDir()/twinspace-logs/twinspace-log-<timestamp>.txt and
      * returns the file, or null on failure. When logcat returns no
      * matching lines (e.g. the buffer was cleared), the file is still
      * written with a note saying so, plus the time.
+     *
+     * TwinSpace, 2026-11-29: no tag filter any more — level W and
+     * above for ALL tags (main + crash buffers), TS_BOOT/TS_ACCT at
+     * D, only lines newer than the app's start, and each line is
+     * marked with its virtual process name when known.
      *
      * Must be called off the main thread: `logcat` and file I/O block.
      */
@@ -57,21 +155,25 @@ object LogExporter {
         return try {
             val lines = readLogLines()
             val crashLines = readCrashLines()
+            // Mark each line with its virtual process name when known.
+            val pidMap = buildPidMap(context, lines + crashLines)
+            val annotatedLines = lines.map { annotateLine(it, pidMap) }
+            val annotatedCrashLines = crashLines.map { annotateLine(it, pidMap) }
             val dir = File(context.cacheDir, "twinspace-logs").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val file = File(dir, "twinspace-log-$stamp.txt")
             val header = StringBuilder()
                 .append("TwinSpace log export — ")
                 .append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
-                .append("\nTags: TS_BOOT, TS_ACCT, TwinSpaceLaunch, AndroidRuntime, libc, System.err, BActivityThread, Auth, GLS, Chimera, Dynamite\n")
+                .append("\nTags: *:W, TS_BOOT:D, TS_ACCT:D (all tags W+, TS_BOOT/TS_ACCT at D); only lines newer than app start; [process] appended when known\n")
             if (lines.isEmpty()) {
-                header.append("No TS_BOOT / TS_ACCT lines were captured — ")
+                header.append("No log lines were captured — ")
                     .append("the log buffer may have been cleared, or the app ")
-                    .append("has not logged anything under these tags since boot.\n")
+                    .append("has not logged anything since boot.\n")
             }
             header.append("\n")
             val body = StringBuilder(header)
-                .append(lines.joinToString("\n"))
+                .append(annotatedLines.joinToString("\n"))
             // The crash buffer is where the actual crash lives: a Java
             // crash shows as FATAL EXCEPTION (AndroidRuntime) and a
             // native crash as "Fatal signal" (DEBUG). Neither is ever
@@ -79,10 +181,10 @@ object LogExporter {
             // section a guest that dies before handleBindApplication
             // leaves no clue why it died.
             body.append("\n\n--------- beginning of crash\n")
-            if (crashLines.isEmpty()) {
+            if (annotatedCrashLines.isEmpty()) {
                 body.append("No crash-buffer lines were captured.\n")
             } else {
-                body.append(crashLines.joinToString("\n"))
+                body.append(annotatedCrashLines.joinToString("\n"))
             }
             body.append("\n")
             file.writeText(body.toString())
@@ -174,22 +276,16 @@ object LogExporter {
     }
 
     /**
-     * Reads the log buffer, keeping only the diagnostic tags.
+     * Reads the main log buffer.
      *
-     * TwinSpace, 2026-11-29: also captures TwinSpaceLaunch,
-     * AndroidRuntime, libc, System.err and BActivityThread. A native
-     * crash's "Fatal signal" line is logged by libc in the crashing
-     * process (not by the crash buffer's Java FATAL EXCEPTION), and
-     * AndroidRuntime/System.err carry the Java crash and stderr
-     * traces. The file stays app-private (getCacheDir) and this is
-     * a debug-only export -- nothing is uploaded anywhere.
-     *
-     * TwinSpace, 2026-11-29 (later): also captures GMS's own tags
-     * Auth, GLS, Chimera and Dynamite. The GMS authenticator's
-     * addAccount returns immediately without calling back and never
-     * calls Binder.getCallingUid(), so the only window into why is
-     * GMS's own log lines around the call. GMS runs under the host
-     * UID in the guest, so its lines are readable here.
+     * TwinSpace, 2026-11-29: no tag filter any more — `*:W` for ALL
+     * tags, plus TS_BOOT and TS_ACCT at D. All guest processes share
+     * the host UID, so the app's own logcat contains GMS/Play Store
+     * output, and that is what we need now that the failure is
+     * inside GMS. Only lines newer than the app's start are kept
+     * (see isNewerThanAppStart). The file stays app-private
+     * (getCacheDir) and this is a debug-only export — nothing is
+     * uploaded anywhere.
      *
      * TwinSpace, 2026-11-28: capped to the most recent 800 lines.
      * The buffer holds hours of lines, and the exported file grows
@@ -201,15 +297,14 @@ object LogExporter {
     private fun readLogLines(): List<String> {
         val out = ArrayList<String>()
         try {
-            // -s keeps only these tags; -d dumps and exits. -b main
-            // so the crash buffer isn't dumped here too (AndroidRuntime
-            // lines from it would duplicate the crash section below).
+            // -b main so the crash buffer isn't dumped here too.
+            // -d dumps and exits.
             val proc = Runtime.getRuntime().exec(
-                arrayOf("logcat", "-d", "-b", "main", "-v", "time", "-s", "TS_BOOT", "TS_ACCT", "TwinSpaceLaunch", "AndroidRuntime", "libc", "System.err", "BActivityThread", "Auth", "GLS", "Chimera", "Dynamite")
+                arrayOf("logcat", "-d", "-b", "main", "-v", "time", "*:W", "TS_BOOT:D", "TS_ACCT:D")
             )
             proc.inputStream.bufferedReader().useLines { seq ->
                 seq.forEach { line ->
-                    if (line.isNotBlank()) out.add(line)
+                    if (line.isNotBlank() && isNewerThanAppStart(line)) out.add(line)
                 }
             }
             proc.waitFor()
@@ -226,6 +321,10 @@ object LogExporter {
      * READ_LOGS, and the guest processes run under the host UID, so
      * their crashes are included. Returns an empty list on failure.
      *
+     * TwinSpace, 2026-11-29: only lines newer than the app's start
+     * are kept, so old crashes from previous sessions do not
+     * reappear.
+     *
      * TwinSpace, 2026-11-28: capped to the most recent 150 lines.
      * The crash buffer is the part that grows fastest -- every old
      * crash (hours back) is kept, and the same crash repeats dozens
@@ -240,7 +339,7 @@ object LogExporter {
             )
             proc.inputStream.bufferedReader().useLines { seq ->
                 seq.forEach { line ->
-                    if (line.isNotBlank()) out.add(line)
+                    if (line.isNotBlank() && isNewerThanAppStart(line)) out.add(line)
                 }
             }
             proc.waitFor()

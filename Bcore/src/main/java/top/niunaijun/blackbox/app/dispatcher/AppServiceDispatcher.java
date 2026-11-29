@@ -4,8 +4,10 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
+import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.Process;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -47,6 +49,29 @@ public class AppServiceDispatcher {
         // bind -- if this returns null, onServiceConnected never fires
         // and Google sign-in just retries forever.
         android.util.Log.e("TS_BOOT", "AppServiceDispatcher.onBind service=" + serviceInfo.name + " pkg=" + serviceInfo.packageName);
+
+        // TwinSpace, 2026-11-29 (TS_BOOT): verify Binder.getCallingUid()
+        // inside this guest process returns what getCallingBUid()
+        // returns, while the authenticator runs. Diagnostic only.
+        // onBind runs on the guest's main thread; getCallingUid()
+        // there goes through the BinderHook, so it exercises the
+        // same remap the authenticator would see.
+        if ("com.google.android.gms".equals(serviceInfo.packageName)
+                && serviceInfo.name != null
+                && serviceInfo.name.contains("GoogleAccountAuthenticatorService")) {
+            try {
+                int hookedUid = Binder.getCallingUid();
+                int buid = BlackBoxCore.getCallingBUid();
+                int myUid = Process.myUid();
+                android.util.Log.e("TS_BOOT", "CallingUidCheck service=" + serviceInfo.name
+                        + " Binder.getCallingUid()=" + hookedUid
+                        + " getCallingBUid()=" + buid
+                        + " Process.myUid()=" + myUid
+                        + " match=" + (hookedUid == buid));
+            } catch (Throwable t) {
+                android.util.Log.e("TS_BOOT", "CallingUidCheck FAILED " + t);
+            }
+        }
 
         Service service = getOrCreateService(serviceRecord);
         if (service == null) {

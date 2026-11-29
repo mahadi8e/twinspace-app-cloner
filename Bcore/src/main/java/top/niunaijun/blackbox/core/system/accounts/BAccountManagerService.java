@@ -8,6 +8,7 @@ import android.accounts.IAccountAuthenticator;
 import android.accounts.IAccountAuthenticatorResponse;
 import android.accounts.IAccountManagerResponse;
 import android.annotation.SuppressLint;
+import android.app.ActivityManager;
 import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.Context;
@@ -20,6 +21,8 @@ import android.content.pm.ServiceInfo;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.content.res.XmlResourceParser;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
@@ -89,6 +92,12 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     
     private static final int MESSAGE_TIMED_OUT = 3;
+
+    // TwinSpace, 2026-11-29 (TS_ACCT): 20s watchdog per Session.
+    // If the authenticator never calls back (no onResult/onError),
+    // log "NO CALLBACK" once and dump the guest pids. Diagnostic
+    // only -- it never cancels the session or changes behaviour.
+    private static final long WATCHDOG_TIMEOUT_MS = 20000;
     private static final int MESSAGE_COPY_SHARED_ACCOUNT = 4;
 
     private final BPackageManagerService mPms;
@@ -690,9 +699,90 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         }.bind();
     }
 
+    // TwinSpace, 2026-11-29 (TS_ACCT): run the GMS sign-in
+    // diagnostics once per process (they don't change between
+    // addAccount retries).
+    private static boolean sGmsDiagnosticsLogged = false;
+
+    /**
+     * TwinSpace, 2026-11-29 (TS_ACCT): diagnostic only, runs once
+     * per process when addAccount for com.google is first called.
+     * Logs the GMS activities that could show the sign-in UI
+     * (class name contains AddAccount / MinuteMaid / Login) with
+     * their exported flags, and whether the Gservices provider
+     * resolves and returns an android_id. Only the PRESENCE of an
+     * android_id is logged, never the value. No behaviour change.
+     */
+    private void logGmsSignInDiagnostics(int userId) {
+        if (sGmsDiagnosticsLogged) return;
+        sGmsDiagnosticsLogged = true;
+        try {
+            PackageInfo pi = mPms.getPackageInfo("com.google.android.gms", PackageManager.GET_ACTIVITIES, userId);
+            if (pi == null || pi.activities == null) {
+                Log.e(TS_ACCT, "GMS activities lookup returned null (no PackageInfo/activities)");
+            } else {
+                boolean found = false;
+                for (android.content.pm.ActivityInfo ai : pi.activities) {
+                    if (ai == null || ai.name == null) continue;
+                    if (ai.name.contains("AddAccount") || ai.name.contains("MinuteMaid") || ai.name.contains("Login")) {
+                        found = true;
+                        Log.d(TS_ACCT, "GMS activity class=" + ai.name + " exported=" + ai.exported);
+                    }
+                }
+                if (!found) {
+                    Log.e(TS_ACCT, "GMS activities: no AddAccount/MinuteMaid/Login activity found");
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TS_ACCT, "GMS activities lookup FAILED " + e);
+        }
+        // Gservices: does content://com.google.android.gsf.gservices
+        // resolve and return an android_id? Log presence only.
+        boolean present = false;
+        try {
+            Uri uri = Uri.withAppendedPath(Uri.parse("content://com.google.android.gsf.gservices"), "android_id");
+            Cursor cursor = mContext.getContentResolver().query(uri, null, null, null, null);
+            if (cursor != null) {
+                try {
+                    present = cursor.moveToFirst() && cursor.getString(0) != null;
+                } finally {
+                    cursor.close();
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TS_ACCT, "GMS gservices query FAILED " + e);
+        }
+        Log.d(TS_ACCT, "GMS gservices android_id present=" + present);
+    }
+
     @Override
     public void addAccount(IAccountManagerResponse response, String accountType, String authTokenType, String[] requiredFeatures, boolean expectActivityLaunch, Bundle optionsIn, int userId) throws RemoteException {
         Log.d(TS_ACCT, "addAccount type=" + accountType + " user=" + userId + " expectLaunch=" + expectActivityLaunch);
+        if ("com.google".equals(accountType)) {
+            // TwinSpace, 2026-11-29 (TS_ACCT): who is asking for a
+            // Google account, and with what? The caller is a guest
+            // (Play Store); the binder UID is the shared host UID,
+            // so resolve the package via the virtual PM (it falls
+            // back to the calling pid's process record).
+            int callingUid = Binder.getCallingUid();
+            int callingPid = Binder.getCallingPid();
+            String callingPackages = "unknown";
+            try {
+                String[] pkgs = mPms.getPackagesForUid(callingUid, userId);
+                callingPackages = Arrays.toString(pkgs);
+            } catch (Exception e) {
+                callingPackages = "lookup FAILED " + e;
+            }
+            Log.d(TS_ACCT, "addAccount caller type=" + accountType
+                    + " uid=" + callingUid
+                    + " pid=" + callingPid
+                    + " buid=" + BlackBoxCore.getCallingBUid()
+                    + " packages=" + callingPackages
+                    + " requiredFeatures=" + Arrays.toString(requiredFeatures)
+                    + " optionsNull=" + (optionsIn == null)
+                    + " optionsKeys=" + ((optionsIn == null) ? "null" : optionsIn.keySet()));
+            logGmsSignInDiagnostics(userId);
+        }
         if (response == null) throw new IllegalArgumentException("response is null");
         if (accountType == null) throw new IllegalArgumentException("accountType is null");
 
@@ -1670,6 +1760,36 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         private int mNumRequestContinued = 0;
         private int mNumErrors = 0;
 
+        // TwinSpace, 2026-11-29 (TS_ACCT): 20s watchdog. Set when
+        // onResult/onError arrives; the watchdog logs "NO CALLBACK"
+        // once and dumps the guest pids if neither ever arrives.
+        private boolean mCallbackReceived = false;
+        private boolean mWatchdogFired = false;
+        private final Runnable mWatchdogRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (mCallbackReceived || mWatchdogFired) return;
+                mWatchdogFired = true;
+                long elapsedMs = SystemClock.elapsedRealtime() - mCreationTime;
+                Log.e(TS_ACCT, "NO CALLBACK type=" + mAccountType + " elapsedMs=" + elapsedMs);
+                // Dump the guest processes' pids so the log shows
+                // whether the authenticator's process is even alive.
+                try {
+                    ActivityManager am = (ActivityManager) mContext.getSystemService(Context.ACTIVITY_SERVICE);
+                    List<ActivityManager.RunningAppProcessInfo> procs = am == null ? null : am.getRunningAppProcesses();
+                    if (procs == null) {
+                        Log.e(TS_ACCT, "NO CALLBACK proc list null");
+                    } else {
+                        for (ActivityManager.RunningAppProcessInfo proc : procs) {
+                            Log.e(TS_ACCT, "NO CALLBACK proc pid=" + proc.pid + " process=" + proc.processName + " uid=" + proc.uid);
+                        }
+                    }
+                } catch (Exception e) {
+                    Log.e(TS_ACCT, "NO CALLBACK proc dump FAILED " + e);
+                }
+            }
+        };
+
         IAccountAuthenticator mAuthenticator = null;
 
         private final boolean mStripAuthTokenFromResult;
@@ -1792,13 +1912,19 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             if (Log.isLoggable(TAG, Log.VERBOSE)) {
                 Log.v(TAG, "initiating bind to authenticator type " + mAccountType);
             }
-            if (!bindToAuthenticator(mAccountType)) {
+            boolean bound = bindToAuthenticator(mAccountType);
+            if (!bound) {
                 Log.e(TS_ACCT, "Session.bind FAILED type=" + mAccountType + " (bind failure)");
                 if ("com.google".equals(mAccountType)) {
                     showSignInError("TwinSpace: Google sign-in failed — could not start the login service");
                 }
                 Log.d(TAG, "bind attempt failed for " + toDebugString());
                 onError(AccountManager.ERROR_CODE_REMOTE_EXCEPTION, "bind failure");
+            } else {
+                // TwinSpace, 2026-11-29 (TS_ACCT): arm the 20s
+                // watchdog. It only logs; it never cancels anything.
+                // onResult/onError disarm it (see below).
+                mHandler.postDelayed(mWatchdogRunnable, WATCHDOG_TIMEOUT_MS);
             }
         }
 
@@ -1887,6 +2013,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         @Override
         public void onResult(Bundle result) {
             mNumResults++;
+            // TwinSpace, 2026-11-29 (TS_ACCT): a callback arrived --
+            // disarm the 20s watchdog.
+            mCallbackReceived = true;
+            mHandler.removeCallbacks(mWatchdogRunnable);
             // TwinSpace, 2026-11-29 (TS_ACCT): log EVERY callback,
             // not just ones with a KEY_INTENT -- a null/empty bundle
             // or an error bundle is silent otherwise, and the Play
@@ -2007,6 +2137,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         @Override
         public void onError(int errorCode, String errorMessage) {
             mNumErrors++;
+            // TwinSpace, 2026-11-29 (TS_ACCT): a callback arrived --
+            // disarm the 20s watchdog.
+            mCallbackReceived = true;
+            mHandler.removeCallbacks(mWatchdogRunnable);
             // TwinSpace, 2026-11-29 (TS_ACCT): onError was silent --
             // log it so a rejected/failed authenticator call shows.
             Log.e(TS_ACCT, "Session.onError type=" + mAccountType + " code=" + errorCode + " msg=" + errorMessage + " elapsedMs=" + (SystemClock.elapsedRealtime() - mCreationTime));

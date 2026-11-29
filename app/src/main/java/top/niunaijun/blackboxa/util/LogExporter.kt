@@ -63,7 +63,7 @@ object LogExporter {
             val header = StringBuilder()
                 .append("TwinSpace log export — ")
                 .append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
-                .append("\nTags: TS_BOOT, TS_ACCT, TwinSpaceLaunch, AndroidRuntime, libc, System.err, BActivityThread\n")
+                .append("\nTags: TS_BOOT, TS_ACCT, TwinSpaceLaunch, AndroidRuntime, libc, System.err, BActivityThread, Auth, GLS, Chimera, Dynamite\n")
             if (lines.isEmpty()) {
                 header.append("No TS_BOOT / TS_ACCT lines were captured — ")
                     .append("the log buffer may have been cleared, or the app ")
@@ -184,6 +184,13 @@ object LogExporter {
      * traces. The file stays app-private (getCacheDir) and this is
      * a debug-only export -- nothing is uploaded anywhere.
      *
+     * TwinSpace, 2026-11-29 (later): also captures GMS's own tags
+     * Auth, GLS, Chimera and Dynamite. The GMS authenticator's
+     * addAccount returns immediately without calling back and never
+     * calls Binder.getCallingUid(), so the only window into why is
+     * GMS's own log lines around the call. GMS runs under the host
+     * UID in the guest, so its lines are readable here.
+     *
      * TwinSpace, 2026-11-28: capped to the most recent 800 lines.
      * The buffer holds hours of lines, and the exported file grows
      * with every export -- Md uploads it over chat, so a huge file
@@ -194,9 +201,11 @@ object LogExporter {
     private fun readLogLines(): List<String> {
         val out = ArrayList<String>()
         try {
-            // -s keeps only these tags; -d dumps and exits.
+            // -s keeps only these tags; -d dumps and exits. -b main
+            // so the crash buffer isn't dumped here too (AndroidRuntime
+            // lines from it would duplicate the crash section below).
             val proc = Runtime.getRuntime().exec(
-                arrayOf("logcat", "-d", "-v", "time", "-s", "TS_BOOT", "TS_ACCT", "TwinSpaceLaunch", "AndroidRuntime", "libc", "System.err", "BActivityThread")
+                arrayOf("logcat", "-d", "-b", "main", "-v", "time", "-s", "TS_BOOT", "TS_ACCT", "TwinSpaceLaunch", "AndroidRuntime", "libc", "System.err", "BActivityThread", "Auth", "GLS", "Chimera", "Dynamite")
             )
             proc.inputStream.bufferedReader().useLines { seq ->
                 seq.forEach { line ->

@@ -79,7 +79,20 @@ public class NativeCore {
                 
                 String appPackageName = BlackBoxCore.getAppPackageName();
                 if (appPackageName != null && appPackageName.equals("com.google.android.gms")){
-                    
+                    // TwinSpace, 2026-11-29 (TS_BOOT): the GMS
+                    // authenticator's addAccount returns immediately
+                    // without calling back, even with all splits
+                    // installed. Log what UID it sees as the caller --
+                    // if callingBUid is invalid, getCallingUid falls
+                    // back to the host UID and the authenticator may
+                    // be rejecting an unrecognised caller. Log only
+                    // the GMS case so the log isn't flooded.
+                    int callingBUid = -1;
+                    try {
+                        callingBUid = BlackBoxCore.getCallingBUid();
+                    } catch (Exception ignored) {
+                    }
+                    android.util.Log.e("TS_BOOT", "getCallingUid GMS caller hostUid=" + origCallingUid + " callingBUid=" + callingBUid + " appPkg=" + appPackageName);
                 }
                 
                 

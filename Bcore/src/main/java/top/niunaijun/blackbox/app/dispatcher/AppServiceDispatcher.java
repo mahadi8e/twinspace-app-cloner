@@ -78,6 +78,16 @@ public class AppServiceDispatcher {
             android.util.Log.e("TS_BOOT", "AppServiceDispatcher.onBind getOrCreateService NULL service=" + serviceInfo.name);
             return null;
         }
+
+        // TwinSpace, 2026-11-30 (TS_ACCT): probe how PermissionEnforcer
+        // checks ACCOUNT_MANAGER on this device. Diagnostic only -- runs
+        // once per process, for the GMS authenticator service only.
+        if ("com.google.android.gms".equals(serviceInfo.packageName)
+                && serviceInfo.name != null
+                && serviceInfo.name.contains("GoogleAccountAuthenticatorService")) {
+            logPermissionEnforcerProbe(service);
+        }
+
         intent.setExtrasClassLoader(service.getClassLoader());
 
         ServiceRecord record = findRecord(intent);
@@ -104,6 +114,105 @@ public class AppServiceDispatcher {
             e.printStackTrace();
         }
         return null;
+    }
+
+    // TwinSpace, 2026-11-30 (TS_ACCT): runtime probe of how
+    // PermissionEnforcer checks ACCOUNT_MANAGER on this device.
+    // Diagnostic only -- no behaviour change. Runs once per process,
+    // for the GMS authenticator service only. All @hide APIs are reached
+    // by reflection so nothing here needs a compile-time hidden reference.
+    private static final String TS_ACCT = "TS_ACCT";
+    private static boolean sPermProbeLogged = false;
+
+    private static void logPermissionEnforcerProbe(Service service) {
+        if (sPermProbeLogged) {
+            return;
+        }
+        sPermProbeLogged = true;
+        try {
+            android.content.Context ctx = service;
+            // 1. The PermissionEnforcer instance (fromContext): its class
+            //    and its fields.
+            try {
+                Class<?> enforcerClass = Class.forName("android.os.PermissionEnforcer");
+                java.lang.reflect.Method fromContext = enforcerClass.getMethod("fromContext", android.content.Context.class);
+                Object enforcer = fromContext.invoke(null, ctx);
+                if (enforcer == null) {
+                    android.util.Log.d(TS_ACCT, "PermProbe enforcer=null");
+                } else {
+                    StringBuilder fields = new StringBuilder();
+                    Class<?> c = enforcer.getClass();
+                    while (c != null && c != Object.class) {
+                        for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                            if (fields.length() > 0) fields.append(",");
+                            fields.append(f.getName()).append(":").append(f.getType().getSimpleName());
+                        }
+                        c = c.getSuperclass();
+                    }
+                    android.util.Log.d(TS_ACCT, "PermProbe enforcer class=" + enforcer.getClass().getName() + " fields=[" + fields + "]");
+                }
+            } catch (Throwable t) {
+                android.util.Log.d(TS_ACCT, "PermProbe enforcer FAILED " + t);
+            }
+            // 2. The permission_checker binder service.
+            try {
+                android.os.IBinder b = android.os.ServiceManager.getService("permission_checker");
+                String desc = null;
+                try {
+                    if (b != null) desc = b.getInterfaceDescriptor();
+                } catch (Throwable ignored) {
+                }
+                android.util.Log.d(TS_ACCT, "PermProbe permission_checker binder=" + (b == null ? "null" : b.getClass().getName()) + " descriptor=" + desc);
+            } catch (Throwable t) {
+                android.util.Log.d(TS_ACCT, "PermProbe permission_checker FAILED " + t);
+            }
+            // 3. Does ACCOUNT_MANAGER have an app op? (OP_NONE = -1.)
+            try {
+                java.lang.reflect.Method m = android.app.AppOpsManager.class.getMethod("permissionToOpCode", String.class);
+                Object op = m.invoke(null, "android.permission.ACCOUNT_MANAGER");
+                android.util.Log.d(TS_ACCT, "PermProbe permissionToOpCode(ACCOUNT_MANAGER)=" + op + " (OP_NONE=-1)");
+            } catch (Throwable t) {
+                android.util.Log.d(TS_ACCT, "PermProbe permissionToOpCode FAILED " + t);
+            }
+            // 4. The Context.checkPermission path (IActivityManager, which
+            //    IActivityManagerProxy already auto-grants for ACCOUNT_MANAGER).
+            try {
+                int r = ctx.checkPermission("android.permission.ACCOUNT_MANAGER", Process.myPid(), Process.myUid());
+                android.util.Log.d(TS_ACCT, "PermProbe context.checkPermission(ACCOUNT_MANAGER)=" + r + " (0=GRANTED)");
+            } catch (Throwable t) {
+                android.util.Log.d(TS_ACCT, "PermProbe context.checkPermission FAILED " + t);
+            }
+            // 5. The PermissionChecker path (IPermissionChecker service) --
+            //    the same checkPermissionForDataDelivery the enforcer uses.
+            //    If the proxy is installed this returns 0 (granted); if not,
+            //    it shows what the real service answers.
+            try {
+                Class<?> pcClass = Class.forName("android.content.PermissionChecker");
+                Class<?> srcClass = Class.forName("android.content.AttributionSource");
+                java.lang.reflect.Method m = pcClass.getMethod("checkPermissionForDataDelivery",
+                        android.content.Context.class, String.class, int.class, srcClass, String.class);
+                Object src = ctx.getAttributionSource();
+                Object r = m.invoke(null, ctx, "android.permission.ACCOUNT_MANAGER", Process.myPid(), src, "");
+                android.util.Log.d(TS_ACCT, "PermProbe PermissionChecker.checkPermissionForDataDelivery(ACCOUNT_MANAGER)=" + r + " (0=GRANTED)");
+            } catch (Throwable t) {
+                android.util.Log.d(TS_ACCT, "PermProbe checkPermissionForDataDelivery FAILED " + t);
+            }
+            // 6. ServiceManager.sCache state -- validates the hook install.
+            try {
+                java.lang.reflect.Field f = android.os.ServiceManager.class.getDeclaredField("sCache");
+                f.setAccessible(true);
+                Object cache = f.get(null);
+                Object entry = null;
+                if (cache instanceof java.util.Map) {
+                    entry = ((java.util.Map<?, ?>) cache).get("permission_checker");
+                }
+                android.util.Log.d(TS_ACCT, "PermProbe sCache has permission_checker=" + (entry != null) + " entryClass=" + (entry == null ? "null" : entry.getClass().getName()));
+            } catch (Throwable t) {
+                android.util.Log.d(TS_ACCT, "PermProbe sCache FAILED " + t);
+            }
+        } catch (Throwable t) {
+            android.util.Log.d(TS_ACCT, "PermProbe FAILED " + t);
+        }
     }
 
     public int onStartCommand(Intent proxyIntent, int flags, int startId) {

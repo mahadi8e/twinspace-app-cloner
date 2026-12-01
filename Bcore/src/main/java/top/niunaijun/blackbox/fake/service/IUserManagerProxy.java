@@ -44,6 +44,24 @@ public class IUserManagerProxy extends BinderInvocationStub {
         }
     }
 
+    @ProxyMethod("getApplicationRestrictionsForUser")
+    public static class GetApplicationRestrictionsForUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // There are no app restrictions inside the virtual space.
+            // Return an empty Bundle instead of forwarding to the real
+            // UserManagerService, which rejects the call for non-system
+            // callers ("Only system may: get application restrictions
+            // for other user/app ..."). GMS's authenticator calls this
+            // during addAccount and turns the rejection into
+            // "addAccount failed" (AuthenticatorException, code 1).
+            android.util.Log.d("TS_ACCT", "IUserManagerProxy getApplicationRestrictionsForUser pkg="
+                    + (args != null && args.length > 0 ? args[0] : "?")
+                    + " -> empty Bundle (no restrictions)");
+            return new android.os.Bundle();
+        }
+    }
+
     @ProxyMethod("getProfileParent")
     public static class GetProfileParent extends MethodHook {
         @Override

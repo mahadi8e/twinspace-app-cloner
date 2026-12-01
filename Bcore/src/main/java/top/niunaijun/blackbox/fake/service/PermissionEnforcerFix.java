@@ -483,6 +483,31 @@ public class PermissionEnforcerFix {
     }
 
     /**
+     * True if the object is a real ServiceFetcher: it has a method
+     * named "getService". Used to tell a fetcher map apart from a
+     * name-to-class-name map (whose values are Strings).
+     */
+    private static boolean hasGetService(Object o) {
+        Class<?> c = o.getClass();
+        while (c != null && c != Object.class) {
+            for (Method m : c.getDeclaredMethods()) {
+                if ("getService".equals(m.getName())) {
+                    return true;
+                }
+            }
+            for (Class<?> i : c.getInterfaces()) {
+                for (Method m : i.getMethods()) {
+                    if ("getService".equals(m.getName())) {
+                        return true;
+                    }
+                }
+            }
+            c = c.getSuperclass();
+        }
+        return false;
+    }
+
+    /**
      * (b) Replace the "permission_enforcer" entry in the
      * system-service fetcher map with one returning the patched
      * enforcer. Tries ContextImpl.SYSTEM_SERVICE_FETCHERS first
@@ -520,9 +545,21 @@ public class PermissionEnforcerFix {
                             f.setAccessible(true);
                             Object v = f.get(null);
                             if (v instanceof java.util.Map && ((java.util.Map<?, ?>) v).containsKey("permission_enforcer")) {
-                                fetchers = v;
-                                where = "SystemServiceRegistry." + f.getName();
-                                break;
+                                // Only accept a map whose value is a real
+                                // fetcher (has a getService method). The
+                                // SYSTEM_SERVICE_CLASS_NAMES map also has
+                                // this key, but its value is a class-name
+                                // String, not a fetcher -- replacing it
+                                // corrupts the class-name map.
+                                Object cand = ((java.util.Map<?, ?>) v).get("permission_enforcer");
+                                if (cand != null && hasGetService(cand)) {
+                                    fetchers = v;
+                                    where = "SystemServiceRegistry." + f.getName();
+                                    break;
+                                }
+                                android.util.Log.d(TS_ACCT, "PermFix (b) skipping map SystemServiceRegistry." + f.getName()
+                                        + ": permission_enforcer value is not a fetcher (class="
+                                        + (cand == null ? "null" : cand.getClass().getName()) + ")");
                             }
                         }
                     }
@@ -539,6 +576,10 @@ public class PermissionEnforcerFix {
             Object existing = map.get("permission_enforcer");
             if (existing == null) {
                 android.util.Log.d(TS_ACCT, "PermFix (b) FAILED: no existing permission_enforcer fetcher to copy interfaces from");
+                return false;
+            }
+            if (!hasGetService(existing)) {
+                android.util.Log.d(TS_ACCT, "PermFix (b) FAILED: existing permission_enforcer value is not a fetcher (class=" + existing.getClass().getName() + "); refusing to replace");
                 return false;
             }
             // Collect every interface the existing fetcher implements

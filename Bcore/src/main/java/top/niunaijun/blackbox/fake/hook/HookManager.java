@@ -234,6 +234,17 @@ public class HookManager {
         // process, and the :black process must keep the real service.
         if (BlackBoxCore.get().isBlackProcess()) {
             addInjector(new IPermissionCheckerProxy());
+            // TwinSpace, 2026-12-01: patch the PermissionEnforcer's
+            // mContext in guest processes only, at init, before any
+            // authenticator service is created. The permission_checker
+            // proxy is bypassed (the enforcer checks through mContext,
+            // not through the service), so the enforcer itself must be
+            // patched. See PermissionEnforcerFix for the full reasoning.
+            try {
+                top.niunaijun.blackbox.fake.service.PermissionEnforcerFix.install(BlackBoxCore.getContext());
+            } catch (Throwable t) {
+                android.util.Log.d("TS_ACCT", "PermFix install FAILED " + t);
+            }
         }
         injectAll();
     }

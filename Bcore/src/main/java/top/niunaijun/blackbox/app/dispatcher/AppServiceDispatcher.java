@@ -108,6 +108,17 @@ public class AppServiceDispatcher {
             IBinder iBinder = service.onBind(intent);
             android.util.Log.e("TS_BOOT", "AppServiceDispatcher.onBind onBind returned " + (iBinder == null ? "NULL" : "binder") + " service=" + serviceInfo.name);
             record.addBinder(intent, iBinder);
+            // TwinSpace, 2026-12-01 (TS_ACCT): if the guest-init
+            // PermFix did not verify (or the Stub holds a different
+            // enforcer), try the fallbacks in order: (a) patch the
+            // Stub's own enforcer field, (b) replace the
+            // permission_enforcer fetcher. GMS authenticator only.
+            if (iBinder != null
+                    && "com.google.android.gms".equals(serviceInfo.packageName)
+                    && serviceInfo.name != null
+                    && serviceInfo.name.contains("GoogleAccountAuthenticatorService")) {
+                top.niunaijun.blackbox.fake.service.PermissionEnforcerFix.tryFallbacks(iBinder, service);
+            }
             return iBinder;
         } catch (Throwable e) {
             android.util.Log.e("TS_BOOT", "AppServiceDispatcher.onBind onBind THREW service=" + serviceInfo.name, e);
@@ -209,6 +220,65 @@ public class AppServiceDispatcher {
                 android.util.Log.d(TS_ACCT, "PermProbe sCache has permission_checker=" + (entry != null) + " entryClass=" + (entry == null ? "null" : entry.getClass().getName()));
             } catch (Throwable t) {
                 android.util.Log.d(TS_ACCT, "PermProbe sCache FAILED " + t);
+            }
+            // 7. (2026-12-01) Every declared method of PermissionEnforcer
+            //    (name + param types + modifiers) -- shows which
+            //    enforce/check overloads exist on this device.
+            try {
+                Class<?> enforcerClass = Class.forName("android.os.PermissionEnforcer");
+                StringBuilder sb = new StringBuilder();
+                for (java.lang.reflect.Method m : enforcerClass.getDeclaredMethods()) {
+                    if (sb.length() > 0) sb.append(" | ");
+                    sb.append(java.lang.reflect.Modifier.toString(m.getModifiers()))
+                            .append(" ").append(m.getReturnType().getSimpleName())
+                            .append(" ").append(m.getName()).append("(");
+                    Class<?>[] ps = m.getParameterTypes();
+                    for (int i = 0; i < ps.length; i++) {
+                        if (i > 0) sb.append(",");
+                        sb.append(ps[i].getSimpleName());
+                    }
+                    sb.append(")");
+                }
+                android.util.Log.d(TS_ACCT, "PermProbe enforcer methods=[" + sb + "]");
+            } catch (Throwable t) {
+                android.util.Log.d(TS_ACCT, "PermProbe enforcer methods FAILED " + t);
+            }
+            // 8. (2026-12-01) Which constructor fromContext() uses:
+            //    all declared constructors of PermissionEnforcer, plus
+            //    whether fromContext returns the same instance as
+            //    getSystemService (i.e. the cached service instance).
+            try {
+                Class<?> enforcerClass = Class.forName("android.os.PermissionEnforcer");
+                StringBuilder sb = new StringBuilder();
+                for (java.lang.reflect.Constructor<?> ctor : enforcerClass.getDeclaredConstructors()) {
+                    if (sb.length() > 0) sb.append(" | ");
+                    sb.append(java.lang.reflect.Modifier.toString(ctor.getModifiers())).append(" (");
+                    Class<?>[] ps = ctor.getParameterTypes();
+                    for (int i = 0; i < ps.length; i++) {
+                        if (i > 0) sb.append(",");
+                        sb.append(ps[i].getSimpleName());
+                    }
+                    sb.append(")");
+                }
+                java.lang.reflect.Method fromContext = enforcerClass.getMethod("fromContext", android.content.Context.class);
+                Object viaFromContext = fromContext.invoke(null, ctx);
+                Object viaGetService = ctx.getSystemService("permission_enforcer");
+                android.util.Log.d(TS_ACCT, "PermProbe enforcer constructors=[" + sb + "] fromContext==getSystemService=" + (viaFromContext == viaGetService));
+            } catch (Throwable t) {
+                android.util.Log.d(TS_ACCT, "PermProbe enforcer constructors FAILED " + t);
+            }
+            // 9. (2026-12-01) Is the enforcer instance cached? Same
+            //    identity on two getSystemService calls on this context,
+            //    and on the application context?
+            try {
+                Object e1 = ctx.getSystemService("permission_enforcer");
+                Object e2 = ctx.getSystemService("permission_enforcer");
+                Object eApp = ctx.getApplicationContext().getSystemService("permission_enforcer");
+                android.util.Log.d(TS_ACCT, "PermProbe enforcer cached sameInstance=" + (e1 == e2)
+                        + " sameAsAppContext=" + (e1 == eApp)
+                        + " class=" + (e1 == null ? "null" : e1.getClass().getName()));
+            } catch (Throwable t) {
+                android.util.Log.d(TS_ACCT, "PermProbe enforcer cached FAILED " + t);
             }
         } catch (Throwable t) {
             android.util.Log.d(TS_ACCT, "PermProbe FAILED " + t);

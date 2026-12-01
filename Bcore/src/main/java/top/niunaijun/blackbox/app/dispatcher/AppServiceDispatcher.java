@@ -104,6 +104,20 @@ public class AppServiceDispatcher {
             return record.getBinder(intent);
         }
 
+        // TwinSpace, 2026-12-01 (TS_ACCT): patch the SERVICE context's
+        // enforcer (and the system context's) BEFORE service.onBind
+        // creates the Stub. The enforcer is per-Context (PermProbe
+        // 2026-12-01: sameAsAppContext=false), so the app context's
+        // enforcer patched at init is a different instance from the
+        // one the Stub uses. Patching here targets the exact instance
+        // the Stub will be created with. GMS authenticator only.
+        if ("com.google.android.gms".equals(serviceInfo.packageName)
+                && serviceInfo.name != null
+                && serviceInfo.name.contains("GoogleAccountAuthenticatorService")) {
+            top.niunaijun.blackbox.fake.service.PermissionEnforcerFix.patchContextEnforcer(service, "service");
+            top.niunaijun.blackbox.fake.service.PermissionEnforcerFix.patchSystemEnforcer();
+        }
+
         try {
             IBinder iBinder = service.onBind(intent);
             android.util.Log.e("TS_BOOT", "AppServiceDispatcher.onBind onBind returned " + (iBinder == null ? "NULL" : "binder") + " service=" + serviceInfo.name);

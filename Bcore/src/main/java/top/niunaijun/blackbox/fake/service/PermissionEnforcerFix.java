@@ -54,6 +54,10 @@ public class PermissionEnforcerFix {
     public static boolean sInstalled = false;
     /** True when the in-process verify (enforcePermission) passed. */
     public static boolean sVerifyOk = false;
+    /** The service context's enforcer, patched in onBind (2026-12-01). */
+    public static Object sServiceEnforcer = null;
+    /** True when the service context's enforcer verified. */
+    public static boolean sServiceVerifyOk = false;
 
     // ------------------------------------------------------------------
     // ContextWrapper that grants ACCOUNT_MANAGER only and delegates
@@ -182,6 +186,92 @@ public class PermissionEnforcerFix {
                 + " oldCtx=" + oldCtx.getClass().getName());
     }
 
+    /**
+     * 2026-12-01: patch the PermissionEnforcer for a GIVEN context and
+     * verify it. The enforcer is per-Context (PermProbe 2026-12-01:
+     * sameAsAppContext=false), so the app context's enforcer (patched
+     * at init) is a different instance from the one the Stub uses.
+     * Call this in onBind with the SERVICE context, before
+     * service.onBind creates the Stub, so the Stub is created with
+     * the patched enforcer. Returns true when the verify passed.
+     */
+    public static boolean patchContextEnforcer(Context ctx, String label) {
+        try {
+            if (ctx == null) {
+                android.util.Log.d(TS_ACCT, "PermFix " + label + " enforcer skipped: context is null");
+                return false;
+            }
+            Object enforcer = getCachedEnforcer(ctx);
+            if (enforcer == null) {
+                android.util.Log.d(TS_ACCT, "PermFix " + label + " enforcer FAILED: no cached PermissionEnforcer");
+                return false;
+            }
+            // Already patched (same instance, or its mContext is our wrapper)?
+            try {
+                Class<?> c = enforcer.getClass();
+                Field mContext = null;
+                while (c != null && c != Object.class) {
+                    try {
+                        mContext = c.getDeclaredField("mContext");
+                        break;
+                    } catch (NoSuchFieldException e) {
+                        c = c.getSuperclass();
+                    }
+                }
+                if (mContext != null) {
+                    mContext.setAccessible(true);
+                    Object cur = mContext.get(enforcer);
+                    if (cur instanceof GrantAccountManagerContext) {
+                        android.util.Log.d(TS_ACCT, "PermFix " + label + " enforcer already patched");
+                        boolean ok = verify(enforcer);
+                        if ("service".equals(label)) {
+                            sServiceEnforcer = enforcer;
+                            sServiceVerifyOk = ok;
+                        }
+                        return ok;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            patchEnforcerContext(enforcer);
+            boolean ok = verify(enforcer);
+            android.util.Log.d(TS_ACCT, "PermFix " + label + " enforcer patched verify=" + (ok ? "OK" : "FAILED"));
+            if ("service".equals(label)) {
+                sServiceEnforcer = enforcer;
+                sServiceVerifyOk = ok;
+            }
+            return ok;
+        } catch (Throwable t) {
+            android.util.Log.d(TS_ACCT, "PermFix " + label + " enforcer FAILED " + t);
+            return false;
+        }
+    }
+
+    /**
+     * 2026-12-01: also patch the SYSTEM context's enforcer (the Stub
+     * may be created from ActivityThread's system context rather than
+     * the service context). Best effort; failures are logged only.
+     */
+    public static boolean patchSystemEnforcer() {
+        try {
+            Class<?> atClass = Class.forName("android.app.ActivityThread");
+            Object at = atClass.getMethod("currentActivityThread").invoke(null);
+            if (at == null) {
+                android.util.Log.d(TS_ACCT, "PermFix system enforcer skipped: no ActivityThread");
+                return false;
+            }
+            Object sysCtx = atClass.getMethod("getSystemContext").invoke(at);
+            if (!(sysCtx instanceof Context)) {
+                android.util.Log.d(TS_ACCT, "PermFix system enforcer skipped: no system Context");
+                return false;
+            }
+            return patchContextEnforcer((Context) sysCtx, "system");
+        } catch (Throwable t) {
+            android.util.Log.d(TS_ACCT, "PermFix system enforcer FAILED " + t);
+            return false;
+        }
+    }
+
     /** In-process verify: enforcePermission must not throw for ACCOUNT_MANAGER. */
     public static boolean verify(Object enforcer) {
         try {
@@ -229,9 +319,9 @@ public class PermissionEnforcerFix {
             // If the init patch verified AND this Stub already uses our
             // patched enforcer, there is nothing more to do.
             if (sVerifyOk && sPatchedEnforcer != null) {
-                Object stubEnforcer = findStubEnforcer(binder);
-                if (stubEnforcer == sPatchedEnforcer) {
-                    android.util.Log.d(TS_ACCT, "PermFix fallback skipped: Stub already uses the patched enforcer");
+                Object stubEnforcer = findStubEnforcer(binder, ctx);
+                if (stubEnforcer == sPatchedEnforcer || stubEnforcer == sServiceEnforcer) {
+                    android.util.Log.d(TS_ACCT, "PermFix fallback skipped: Stub already uses a patched enforcer");
                     return;
                 }
                 if (stubEnforcer != null) {
@@ -244,9 +334,12 @@ public class PermissionEnforcerFix {
             }
             // (a) Patch the Stub's own enforcer field with the patched
             //     enforcer (or patch the Stub's own enforcer in place
-            //     when there is no patched one yet).
-            boolean aOk = patchStubEnforcer(binder);
-            if (aOk && sPatchedEnforcer != null && verify(sPatchedEnforcer)) {
+            //     when there is no patched one yet). Searches the binder
+            //     AND the service object (2026-12-01: the service holds
+            //     the Transport/Stub as a field).
+            boolean aOk = patchStubEnforcer(binder, ctx);
+            Object patched = sPatchedEnforcer != null ? sPatchedEnforcer : sServiceEnforcer;
+            if (aOk && patched != null && verify(patched)) {
                 android.util.Log.d(TS_ACCT, "PermFix fallback (a) OK");
                 sVerifyOk = true;
                 return;
@@ -266,15 +359,21 @@ public class PermissionEnforcerFix {
     }
 
     /** (a) Set the Stub's PermissionEnforcer field to the patched enforcer. */
-    public static boolean patchStubEnforcer(IBinder binder) {
+    public static boolean patchStubEnforcer(IBinder binder, Context serviceCtx) {
         try {
             Holder holder = findEnforcerField(binder, 0);
+            if (holder == null && serviceCtx != null) {
+                // 2026-12-01: the service holds the Transport/Stub as
+                // a field -- search the service object too.
+                holder = findEnforcerField(serviceCtx, 0);
+            }
             if (holder == null) {
-                android.util.Log.d(TS_ACCT, "PermFix (a) FAILED: no PermissionEnforcer field found on the Stub");
+                android.util.Log.d(TS_ACCT, "PermFix (a) FAILED: no PermissionEnforcer field found on the Stub or the service");
                 return false;
             }
-            if (sPatchedEnforcer != null) {
-                setField(holder.field, holder.owner, sPatchedEnforcer);
+            Object patched = sPatchedEnforcer != null ? sPatchedEnforcer : sServiceEnforcer;
+            if (patched != null) {
+                setField(holder.field, holder.owner, patched);
                 android.util.Log.d(TS_ACCT, "PermFix (a) set Stub enforcer field to patched enforcer field=" + holder.field.getName() + " owner=" + holder.owner.getClass().getName());
                 return true;
             }
@@ -296,9 +395,12 @@ public class PermissionEnforcerFix {
     }
 
     /** Read the Stub's current PermissionEnforcer (or null). */
-    public static Object findStubEnforcer(IBinder binder) {
+    public static Object findStubEnforcer(IBinder binder, Context serviceCtx) {
         try {
             Holder holder = findEnforcerField(binder, 0);
+            if (holder == null && serviceCtx != null) {
+                holder = findEnforcerField(serviceCtx, 0);
+            }
             if (holder == null) return null;
             return holder.field.get(holder.owner);
         } catch (Throwable t) {
@@ -319,12 +421,13 @@ public class PermissionEnforcerFix {
 
     /**
      * Find a field whose type is android.os.PermissionEnforcer, by
-     * name or by type, walking the class hierarchy of the binder and
-     * one level of wrapper fields (the binder GMS returns may wrap
-     * the Stub). Returns null when nothing is found.
+     * name or by type, walking the class hierarchy of the root object
+     * and two levels of wrapper fields (the binder GMS returns may
+     * wrap the Stub, and the service holds the Transport/Stub as a
+     * field). Returns null when nothing is found.
      */
     private static Holder findEnforcerField(Object root, int depth) {
-        if (root == null || depth > 1) {
+        if (root == null || depth > 2) {
             return null;
         }
         try {
@@ -340,11 +443,11 @@ public class PermissionEnforcerFix {
                 }
                 c = c.getSuperclass();
             }
-            if (depth == 1) {
+            if (depth == 2) {
                 return null;
             }
-            // 2. One level deeper: look inside wrapper fields for a
-            //    Stub-like object and recurse into it.
+            // 2. Deeper: look inside wrapper fields for a Stub-like
+            //    object and recurse into it.
             Class<?> stubClass = null;
             try {
                 stubClass = Class.forName("android.accounts.IAccountAuthenticator$Stub");
@@ -384,11 +487,17 @@ public class PermissionEnforcerFix {
      * system-service fetcher map with one returning the patched
      * enforcer. Tries ContextImpl.SYSTEM_SERVICE_FETCHERS first
      * (what ContextImpl.getSystemService consults), then
-     * SystemServiceRegistry.
+     * SystemServiceRegistry. 2026-12-01: on this realme Android 16
+     * ContextImpl has NO SYSTEM_SERVICE_FETCHERS field and the
+     * ServiceFetcher interface is NOT ContextImpl$ServiceFetcher, so
+     * the proxy is built from the EXISTING fetcher's own interfaces
+     * (whatever class they live in) instead of a hardcoded name, and
+     * non-getService calls are delegated to the existing fetcher.
      */
     public static boolean patchFetcherMap() {
         try {
-            if (sPatchedEnforcer == null) {
+            Object patched = sPatchedEnforcer != null ? sPatchedEnforcer : sServiceEnforcer;
+            if (patched == null) {
                 android.util.Log.d(TS_ACCT, "PermFix (b) FAILED: no patched enforcer to return");
                 return false;
             }
@@ -425,23 +534,46 @@ public class PermissionEnforcerFix {
                 android.util.Log.d(TS_ACCT, "PermFix (b) FAILED: no fetcher map found");
                 return false;
             }
-            Class<?> fetcherIface = Class.forName("android.app.ContextImpl$ServiceFetcher");
-            Object fetcher = Proxy.newProxyInstance(
-                    fetcherIface.getClassLoader(),
-                    new Class<?>[]{fetcherIface},
-                    new InvocationHandler() {
-                        @Override
-                        public Object invoke(Object proxy, Method method, Object[] args) {
-                            if ("getService".equals(method.getName())) {
-                                return sPatchedEnforcer;
-                            }
-                            return null;
-                        }
-                    });
             @SuppressWarnings("unchecked")
             java.util.Map<Object, Object> map = (java.util.Map<Object, Object>) fetchers;
+            Object existing = map.get("permission_enforcer");
+            if (existing == null) {
+                android.util.Log.d(TS_ACCT, "PermFix (b) FAILED: no existing permission_enforcer fetcher to copy interfaces from");
+                return false;
+            }
+            // Collect every interface the existing fetcher implements
+            // (walking its class hierarchy), so the proxy is
+            // type-compatible whatever the interface is called here.
+            java.util.LinkedHashSet<Class<?>> ifaces = new java.util.LinkedHashSet<>();
+            Class<?> ec = existing.getClass();
+            while (ec != null && ec != Object.class) {
+                for (Class<?> i : ec.getInterfaces()) {
+                    ifaces.add(i);
+                }
+                ec = ec.getSuperclass();
+            }
+            if (ifaces.isEmpty()) {
+                android.util.Log.d(TS_ACCT, "PermFix (b) FAILED: existing fetcher implements no interface (class=" + existing.getClass().getName() + ")");
+                return false;
+            }
+            final Object existingFetcher = existing;
+            final Object patchedEnforcer = patched;
+            Object fetcher = Proxy.newProxyInstance(
+                    existing.getClass().getClassLoader(),
+                    ifaces.toArray(new Class<?>[0]),
+                    new InvocationHandler() {
+                        @Override
+                        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+                            if ("getService".equals(method.getName())) {
+                                return patchedEnforcer;
+                            }
+                            return method.invoke(existingFetcher, args);
+                        }
+                    });
             map.put("permission_enforcer", fetcher);
-            android.util.Log.d(TS_ACCT, "PermFix (b) replaced permission_enforcer fetcher in " + where);
+            android.util.Log.d(TS_ACCT, "PermFix (b) replaced permission_enforcer fetcher in " + where
+                    + " existingFetcher=" + existing.getClass().getName()
+                    + " interfaces=" + ifaces);
             return true;
         } catch (Throwable t) {
             android.util.Log.d(TS_ACCT, "PermFix (b) FAILED " + t);

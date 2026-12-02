@@ -145,7 +145,16 @@ public class ActivityStack {
             return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchModeFlags);
         }
         
-        mAms.moveTaskToFront(taskRecord.id, 0);
+        // The host app does not hold REORDER_TASKS (signature|privileged),
+        // so the real system rejects moveTaskToFront and the whole launch
+        // fails. Bringing the task to front is best-effort: the activity
+        // start below brings it forward anyway. Never let this fail the
+        // launch.
+        try {
+            mAms.moveTaskToFront(taskRecord.id, 0);
+        } catch (Throwable t) {
+            Log.w(TAG, "moveTaskToFront denied (no REORDER_TASKS), continuing with the launch: " + t);
+        }
 
         boolean notStartToFront = false;
         if (clearTop || singleTop || clearTask) {

@@ -62,6 +62,25 @@ public class IUserManagerProxy extends BinderInvocationStub {
         }
     }
 
+    @ProxyMethod("getUserInfo")
+    public static class GetUserInfo extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // The real UserManagerService rejects getUserInfo for
+            // non-system callers ("You either need MANAGE_USERS,
+            // CREATE_USERS, or QUERY_USERS permission to: query user").
+            // GMS's AccountIntroChimeraActivity calls
+            // UserManager.isMainUser() during onCreate, which needs
+            // this, and the rejection crashes the activity. Return the
+            // virtual primary user, so isMainUser() is true.
+            int userId = (args != null && args.length > 0 && args[0] instanceof Integer)
+                    ? (Integer) args[0] : BActivityThread.getUserId();
+            android.util.Log.d("TS_ACCT", "IUserManagerProxy getUserInfo userId=" + userId
+                    + " -> primary UserInfo");
+            return BRUserInfo.get()._new(userId, "BlackBox", BRUserInfo.get().FLAG_PRIMARY());
+        }
+    }
+
     @ProxyMethod("getProfileParent")
     public static class GetProfileParent extends MethodHook {
         @Override

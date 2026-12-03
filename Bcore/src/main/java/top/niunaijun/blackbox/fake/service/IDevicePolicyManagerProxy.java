@@ -77,4 +77,21 @@ public class IDevicePolicyManagerProxy extends BinderInvocationStub {
             return true;
         }
     }
+
+    @ProxyMethod("getAccountTypesWithManagementDisabledAsUser")
+    public static class GetAccountTypesWithManagementDisabledAsUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // The real DevicePolicyManagerService rejects this for
+            // callers that are not GMS ("Caller with uid ... is not
+            // com.google.android.gms"). GMS's
+            // AccountPickerChimeraActivity calls it on resume, and the
+            // rejection crashes the activity. No account types have
+            // management disabled in the virtual space, so return an
+            // empty array.
+            android.util.Log.d("TS_ACCT", "IDevicePolicyManagerProxy getAccountTypesWithManagementDisabledAsUser"
+                    + " -> empty String[]");
+            return new String[0];
+        }
+    }
 }

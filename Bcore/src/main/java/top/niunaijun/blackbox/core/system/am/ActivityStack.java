@@ -313,21 +313,46 @@ public class ActivityStack {
         if (resultTo == null) {
             shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         }
-        return realStartActivityLocked(sourceRecord.processRecord.appThread, shadow, resolvedType, resultTo, resultWho, requestCode, flags, options);
+        return realStartActivityLocked(sourceRecord.processRecord.appThread, shadow, resolvedType, resultTo, resultWho, requestCode, flags, options, activityInfo.packageName);
     }
 
     private int realStartActivityLocked(IInterface appThread, Intent intent, String resolvedType,
                                         IBinder resultTo, String resultWho, int requestCode, int flags,
-                                        Bundle options) {
-        try {
-            flags &= ~ActivityManagerCompat.START_FLAG_DEBUG;
-            flags &= ~ActivityManagerCompat.START_FLAG_NATIVE_DEBUGGING;
-            flags &= ~ActivityManagerCompat.START_FLAG_TRACK_ALLOCATION;
+                                        Bundle options, String guestPackage) {
+        flags &= ~ActivityManagerCompat.START_FLAG_DEBUG;
+        flags &= ~ActivityManagerCompat.START_FLAG_NATIVE_DEBUGGING;
+        flags &= ~ActivityManagerCompat.START_FLAG_TRACK_ALLOCATION;
 
-            BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).startActivity(appThread, BlackBoxCore.getHostPkg(), intent,
+        // ROOT CAUSE #9: GMS's AccountIntroChimeraActivity sanitizes its
+        // privileged extras when the launcher is TwinSpace ("untrusted
+        // launcher"), so the AddAccount UI finishes without progressing.
+        // The real system records the launcher from the callingPackage
+        // passed to startActivity (Activity.getLaunchedFromPackage() reads
+        // it back from the system server, so no guest-side field can fix
+        // it). For GMS activities, pass the guest's own package so the
+        // launched-from identity is GMS (trusted), not TwinSpace. The real
+        // system may reject a callingPackage that doesn't belong to our
+        // UID — fall back to the host package in that case (previous
+        // behaviour, no worse than before).
+        String callingPackage = BlackBoxCore.getHostPkg();
+        if ("com.google.android.gms".equals(guestPackage)) {
+            callingPackage = guestPackage;
+        }
+        try {
+            BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).startActivity(appThread, callingPackage, intent,
                     resolvedType, resultTo, resultWho, requestCode, flags, null, options);
         } catch (Throwable e) {
-            e.printStackTrace();
+            if (!BlackBoxCore.getHostPkg().equals(callingPackage)) {
+                Log.w(TAG, "startActivity with guest callingPackage=" + callingPackage + " rejected, retrying with host pkg: " + e);
+                try {
+                    BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).startActivity(appThread, BlackBoxCore.getHostPkg(), intent,
+                            resolvedType, resultTo, resultWho, requestCode, flags, null, options);
+                } catch (Throwable e2) {
+                    e2.printStackTrace();
+                }
+            } else {
+                e.printStackTrace();
+            }
         }
         return 0;
     }

@@ -130,6 +130,9 @@ public class IActivityClientProxy extends ClassInvocationStub {
                 } catch (Throwable ignored) {
                 }
             }
+            // Diagnostic: log the fallback so the next log shows whether
+            // this hook is called but cannot resolve the activity.
+            Log.d("TS_ACCT", "IActivityClientProxy getLaunchedFromPackage fallback (activity not resolved)");
             return method.invoke(who, args);
         }
     }
@@ -150,6 +153,7 @@ public class IActivityClientProxy extends ClassInvocationStub {
                 } catch (Throwable ignored) {
                 }
             }
+            Log.d("TS_ACCT", "IActivityClientProxy getLaunchedFromUid fallback (activity not resolved)");
             return method.invoke(who, args);
         }
     }

@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.Manifest;
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.IServiceConnection;
 import android.content.ComponentName;
@@ -498,6 +499,59 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 return new ArrayList<>();
             }
             return runningServices.mRunningServiceInfoList;
+        }
+    }
+
+    // ROOT CAUSE #9 (continued): GMS's AccountIntroChimeraActivity still
+    // sanitizes its privileged extras for an "untrusted launcher"
+    // (com.twinspace.cloner) even though IActivityClientProxy answers
+    // getLaunchedFromPackage() with the guest's package. AccountIntro
+    // does not call Activity.getLaunchedFromPackage() (which goes through
+    // IActivityClientController) — it calls
+    // IActivityManager.getLaunchedFromPackage() directly, which the real
+    // system answers with TwinSpace. Answer that query here too, in the
+    // guest process: the activity's own package is its launcher from the
+    // guest's point of view, which GMS trusts. Falls back to the real
+    // call if the activity cannot be resolved. (AOSP android16:
+    // IActivityManager.aidl has getLaunchedFromPackage/getLaunchedFromUid;
+    // IActivityTaskManager.aidl does not.)
+    @ProxyMethod("getLaunchedFromPackage")
+    public static class GetLaunchedFromPackage extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            IBinder token = (args != null && args.length > 0 && args[0] instanceof IBinder) ? (IBinder) args[0] : null;
+            if (token != null) {
+                try {
+                    Activity activity = BActivityThread.getActivityByToken(token);
+                    if (activity != null) {
+                        String pkg = activity.getPackageName();
+                        Log.d("TS_ACCT", "IActivityManagerProxy getLaunchedFromPackage -> " + pkg);
+                        return pkg;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getLaunchedFromUid")
+    public static class GetLaunchedFromUid extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            IBinder token = (args != null && args.length > 0 && args[0] instanceof IBinder) ? (IBinder) args[0] : null;
+            if (token != null) {
+                try {
+                    Activity activity = BActivityThread.getActivityByToken(token);
+                    if (activity != null) {
+                        int uid = activity.getApplicationInfo().uid;
+                        Log.d("TS_ACCT", "IActivityManagerProxy getLaunchedFromUid -> " + uid);
+                        return uid;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return method.invoke(who, args);
         }
     }
 

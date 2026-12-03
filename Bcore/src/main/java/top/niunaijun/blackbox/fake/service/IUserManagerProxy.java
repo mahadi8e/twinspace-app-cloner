@@ -90,6 +90,23 @@ public class IUserManagerProxy extends BinderInvocationStub {
         }
     }
 
+    @ProxyMethod("getSeedAccountOptions")
+    public static class GetSeedAccountOptions extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // ROOT CAUSE #10: GMS's AccountIntro (PreAddAccountState) calls
+            // UserManager.getSeedAccountOptions() during the add-account
+            // flow, and the real UserManagerService rejects it for
+            // non-system callers ("You need MANAGE_USERS permission to:
+            // Cannot get seed account information"), crashing the GMS.ui
+            // process. There are no seed accounts in the virtual space,
+            // so return null — the same value the real system returns
+            // for a device with no seed accounts, which GMS handles.
+            android.util.Log.d("TS_ACCT", "IUserManagerProxy getSeedAccountOptions -> null (no seed accounts)");
+            return null;
+        }
+    }
+
     @ProxyMethod("getUsers")
     public static class getUsers extends MethodHook {
         @Override

@@ -157,4 +157,65 @@ public class IActivityClientProxy extends ClassInvocationStub {
             return method.invoke(who, args);
         }
     }
+
+    // ROOT CAUSE #9 (continued): AccountIntro STILL sanitizes even though
+    // getLaunchedFromPackage() is answered with the guest's package on
+    // BOTH the IActivityClientController and IActivityManager paths (the
+    // IActivityManager hook never fires — GMS never calls it here). The
+    // AndroidUtils warning proves GMS reads getCallingPackage() too
+    // ("mismatch between getCallingPackage com.android.vending and
+    // getLaunchedFromPackage com.google.android.gms"), and AccountIntro's
+    // sanitization check uses the CALLING package, not the launched-from
+    // package. AccountIntro is launched via plain startActivity from
+    // UnpackingRedirectActivity, and realStartActivityLocked always
+    // passes the host package as the callingPackage to the real AMS, so
+    // the real system answers getCallingPackage() with
+    // com.twinspace.cloner (untrusted). Answer it in the guest too:
+    // the activity's own package (its caller is a GMS activity in the
+    // sign-in flow, so the guest's own package is the trusted answer).
+    // Same for getCallingActivity (a ComponentName whose package is the
+    // activity's own package). Falls back to the real call if the
+    // activity cannot be resolved. (AOSP android16:
+    // IActivityClientController.aidl has getCallingPackage/getCallingActivity.)
+    @ProxyMethod("getCallingPackage")
+    public static class GetCallingPackage extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            IBinder token = (args != null && args.length > 0 && args[0] instanceof IBinder) ? (IBinder) args[0] : null;
+            if (token != null) {
+                try {
+                    Activity activity = BActivityThread.getActivityByToken(token);
+                    if (activity != null) {
+                        String pkg = activity.getPackageName();
+                        Log.d("TS_ACCT", "IActivityClientProxy getCallingPackage -> " + pkg);
+                        return pkg;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            Log.d("TS_ACCT", "IActivityClientProxy getCallingPackage fallback (activity not resolved)");
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getCallingActivity")
+    public static class GetCallingActivity extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            IBinder token = (args != null && args.length > 0 && args[0] instanceof IBinder) ? (IBinder) args[0] : null;
+            if (token != null) {
+                try {
+                    Activity activity = BActivityThread.getActivityByToken(token);
+                    if (activity != null) {
+                        android.content.ComponentName cn = new android.content.ComponentName(activity.getPackageName(), activity.getClass().getName());
+                        Log.d("TS_ACCT", "IActivityClientProxy getCallingActivity -> " + cn);
+                        return cn;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            Log.d("TS_ACCT", "IActivityClientProxy getCallingActivity fallback (activity not resolved)");
+            return method.invoke(who, args);
+        }
+    }
 }

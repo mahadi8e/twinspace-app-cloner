@@ -41,4 +41,24 @@ public class RestrictionsManagerStub extends BinderInvocationStub {
             return method.invoke(who, args);
         }
     }
+
+    @ProxyMethod("getApplicationRestrictionsPerAdminForUser")
+    public static class GetApplicationRestrictionsPerAdminForUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // ROOT CAUSE #12: the newer GMS (26.48.32) authenticator calls
+            // RestrictionsManager.getApplicationRestrictionsPerAdmin()
+            // during addAccount, which reaches
+            // IRestrictionsManager.getApplicationRestrictionsPerAdminForUser.
+            // Forwarding it to the real RestrictionsManagerService is
+            // rejected for non-system callers ("Only system may: get
+            // application restrictions for other user/app ..."), and GMS
+            // turns that into "addAccount failed" (AuthenticatorException,
+            // code 1) before the sign-in UI ever opens. There are no
+            // device-admin restrictions in the virtual space, so return
+            // an empty list (List<Bundle>, one entry per admin).
+            android.util.Log.d("TS_ACCT", "RestrictionsManagerStub getApplicationRestrictionsPerAdminForUser -> empty list (no restrictions)");
+            return new java.util.ArrayList<>();
+        }
+    }
 }

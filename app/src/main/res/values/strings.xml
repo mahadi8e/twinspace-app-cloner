@@ -93,6 +93,8 @@
     <string name="disable_flag_secure">Disable Flag Secure</string>
     <string name="disable_flag_secure_summary">Allow screenshots and screen recording in apps</string>
     <string name="gms_manager">GMS Manager</string>
+    <string name="gms_authenticator_found">Google authenticator পাওয়া গেছে। অ্যাকাউন্ট যোগ করতে Play Store থেকে Sign in করুন।</string>
+    <string name="gms_authenticator_unconfirmed">Google authenticator খুঁজে পাওয়া যায়নি। এই Space-এর Google services পরীক্ষা করুন।</string>
     <string name="jump_gms">Go to Gms Manager</string>
     <string name="enable_gms">Enable Service</string>
     <string name="enable_gms_hint">Opening Google services can make youtube and other software that strongly rely on Google play services run normally.</string>

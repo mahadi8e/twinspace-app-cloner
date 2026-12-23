@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
@@ -825,6 +826,10 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     }
 
     private PackageInfo createFallbackPackageInfo(String packageName, int flags, int userId) {
+        // There is no authoritative signer when the package service is down.
+        if ((flags & (PackageManager.GET_SIGNATURES | PackageManager.GET_SIGNING_CERTIFICATES)) != 0) {
+            return null;
+        }
         Log.w(TAG, "Creating fallback PackageInfo for " + packageName);
         PackageInfo info = new PackageInfo();
         info.packageName = packageName;

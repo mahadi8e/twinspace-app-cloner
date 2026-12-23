@@ -48,21 +48,12 @@ class GmsManagerActivity : LoadingActivity() {
             }
         }
 
-        // TwinSpace, 2026-11-27: Google sign-in diagnostic -- shows
-        // whether the virtual PackageManager found a com.google
-        // authenticator in the in-VA Google install. Without it, tapping
-        // "Sign in" in the cloned Play Store does nothing, and no Google
-        // account can be added. The user just reads this line (or sends
-        // a screenshot); it decides the next fix.
+        // The authenticator starts sign-in. Its presence cannot confirm check-in.
         viewModel.authenticatorTypesLiveData.observe(this) { types ->
-            val found = types ?: emptyList()
-            viewBinding.authenticatorStatus.text = if (found.contains("com.google")) {
-                "✓ Google authenticator পাওয়া গেছে (com.google) — Sign in কাজ করার কথা"
-            } else if (found.isEmpty()) {
-                "✗ Google authenticator পাওয়া যায়নি — তাই Sign in কাজ করে না"
-            } else {
-                "✗ Google authenticator পাওয়া যায়নি (পাওয়া গেছে: ${found.joinToString()}) — তাই Sign in কাজ করে না"
-            }
+            viewBinding.authenticatorStatus.setText(
+                if (types.orEmpty().contains("com.google")) R.string.gms_authenticator_found
+                else R.string.gms_authenticator_unconfirmed
+            )
         }
 
         viewModel.mUpdateInstalledLiveData.observe(this) { result ->
@@ -85,6 +76,7 @@ class GmsManagerActivity : LoadingActivity() {
             hideLoading()
 
             if (result.success) {
+                viewModel.loadAuthenticatorTypes()
                 toast(result.msg)
             } else {
                 MaterialDialog(this).show {

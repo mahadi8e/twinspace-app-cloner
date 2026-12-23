@@ -9,7 +9,6 @@ import android.content.pm.FeatureInfo;
 import android.content.pm.InstrumentationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.PackageParser;
 import android.content.pm.PermissionInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
@@ -22,8 +21,6 @@ import java.util.Set;
 
 import black.android.content.pm.BRApplicationInfoL;
 import black.android.content.pm.BRApplicationInfoN;
-import black.android.content.pm.BRPackageParserSigningDetails;
-import black.android.content.pm.BRSigningInfo;
 import black.android.content.res.BRAssetManager;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
@@ -189,30 +186,49 @@ public class PackageManagerCompat {
                 }
             }
         }
-        PackageInfo base = null;
-        try {
-            base = BlackBoxCore.getContext().getPackageManager().getPackageInfo(p.packageName, flags);
-        } catch (PackageManager.NameNotFoundException ignored) {
-        }
-        if ((flags & PackageManager.GET_SIGNATURES) != 0) {
-            if (base == null) {
-                pi.signatures = p.mSignatures;
-            } else {
-                pi.signatures = base.signatures;
-            }
-        }
-        if (BuildCompat.isPie()) {
-            if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
-                if (base == null) {
-                    PackageParser.SigningDetails signingDetails = PackageParser.SigningDetails.UNKNOWN;
-                    BRPackageParserSigningDetails.get(signingDetails)._set_signatures(p.mSigningDetails.signatures);
-                    pi.signingInfo = BRSigningInfo.get()._new(signingDetails);
-                } else {
-                    pi.signingInfo = base.signingInfo;
-                }
-            }
-        }
+        readSigningInfo(p, flags, pi);
         return pi;
+    }
+
+    // Use Android's result for the actual backing APK. A same-name installation
+    // on the phone may have a different signer from a file imported into a space.
+    private static void readSigningInfo(BPackage p, int flags, PackageInfo result) {
+        int signingFlags = flags & PackageManager.GET_SIGNATURES;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            signingFlags |= flags & PackageManager.GET_SIGNING_CERTIFICATES;
+        }
+        if (signingFlags == 0 || p.baseCodePath == null || p.baseCodePath.isEmpty()) {
+            return;
+        }
+
+        PackageManager pm = BlackBoxCore.getPackageManager();
+        PackageInfo source;
+        try {
+            if (p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
+                source = pm.getPackageInfo(p.packageName, signingFlags);
+                if (source == null || source.applicationInfo == null
+                        || !p.baseCodePath.equals(source.applicationInfo.sourceDir)) {
+                    return;
+                }
+            } else {
+                source = pm.getPackageArchiveInfo(p.baseCodePath, signingFlags);
+            }
+        } catch (PackageManager.NameNotFoundException | SecurityException ignored) {
+            // An unavailable package must not inherit another package's identity.
+            return;
+        }
+
+        if (source == null || !p.packageName.equals(source.packageName)
+                || p.mVersionCode != source.versionCode) {
+            return;
+        }
+        if ((signingFlags & PackageManager.GET_SIGNATURES) != 0) {
+            result.signatures = source.signatures;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                && (signingFlags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
+            result.signingInfo = source.signingInfo;
+        }
     }
 
     public static ActivityInfo generateActivityInfo(BPackage.Activity a, int flags, BPackageUserState state, int userId) {

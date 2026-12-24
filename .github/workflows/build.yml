@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths-ignore: [".github/workflows/android-lab.yml", "tools/android-lab/**"]
 
 jobs:
   build:

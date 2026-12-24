@@ -1,0 +1,77 @@
+name: TwinSpace Android lab
+
+on:
+  workflow_run:
+    workflows: ["Build TwinSpace (release)"]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Successful main build run ID (blank for the latest)"
+        required: false
+        type: string
+  push:
+    branches: [main]
+    paths: [".github/workflows/android-lab.yml", "tools/android-lab/**"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  play-store:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the lab's pass and failure cases
+        run: python3 -B -m unittest discover -s tools/android-lab -v
+      - name: Select a signed build from this repository
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id || inputs.run_id }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          if [[ -z "$RUN" ]]; then
+            RUN=$(gh api "$api/workflows/build.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].id')
+          fi
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          run=$(gh api "$api/runs/$RUN")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .head_repository.full_name == $repo and .head_branch == "main" and
+            .path == ".github/workflows/build.yml" and .conclusion == "success" and
+            (.event == "push" or .event == "workflow_dispatch")' <<< "$run" >/dev/null
+          sha=$(jq -r '.head_sha' <<< "$run")
+          echo "Build $RUN at $sha"
+          echo "Build [$RUN]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN) · $sha" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$GITHUB_EVENT_NAME" == push ]] && ! git diff --quiet "$sha" HEAD -- app Bcore compiler black-reflection gradle build.gradle settings.gradle gradle.properties; then
+            echo "New app code is pending a build. Its workflow_run will test the new APK."
+            echo "pending=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run_id=$RUN" >> "$GITHUB_OUTPUT"
+      - name: Download the existing release APK
+        if: steps.source.outputs.run_id
+        uses: actions/download-artifact@v4
+        with:
+          name: TwinSpace-release-apk
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run_id }}
+          path: ${{ runner.temp }}/twin-apk
+      - name: Test the clone on a clean Android 16 Play Store emulator
+        if: steps.source.outputs.run_id
+        env:
+          LAB_RUNNER: ${{ runner.environment }}
+        run: bash tools/android-lab/run.sh "$RUNNER_TEMP/twin-apk"

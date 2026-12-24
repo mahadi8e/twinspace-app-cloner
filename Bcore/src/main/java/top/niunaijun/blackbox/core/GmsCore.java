@@ -2,19 +2,19 @@ package top.niunaijun.blackbox.core;
 
 import android.accounts.AuthenticatorDescription;
 import android.content.pm.PackageManager;
+import android.os.RemoteException;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.core.system.pm.IBPackageManagerService;
 import top.niunaijun.blackbox.entity.pm.InstallResult;
 import top.niunaijun.blackbox.fake.frameworks.BAccountManager;
 
 
 public class GmsCore {
-    private static final String TAG = "GmsCore";
 
     private static final HashSet<String> GOOGLE_APP = new HashSet<>();
     private static final HashSet<String> GOOGLE_SERVICE = new HashSet<>();
@@ -43,29 +43,10 @@ public class GmsCore {
         GOOGLE_SERVICE.add("com.google.android.syncadapters.calendar");
     }
 
-    /**
-     * The ONLY Google packages installed into a space.
-     * Google services run on just these four; everything else in
-     * GOOGLE_APP / GOOGLE_SERVICE is a helper, a sync adapter, a
-     * backup/partner/setup app or a standalone app, and is NOT added:
-     * - com.android.vending: the Play Store itself.
-     * - com.google.android.gms: Google Play Services, the core.
-     * - com.google.android.gsf: Services Framework; the Play Store
-     *   uses it for sign-in and core functions.
-     * - com.google.android.gsf.login: Google account login service;
-     *   the Play Store signs in through it.
-     * Deliberately NOT installed: Play Games, Wear apps, backup,
-     * backuptransport, configupdater, contacts/calendar sync adapters,
-     * feedback, onetimeinitializer, partnersetup, setupwizard.
-     */
-    private static final HashSet<String> ESSENTIAL_PACKAGES = new HashSet<>();
-
-    static {
-        ESSENTIAL_PACKAGES.add(VENDING_PKG);
-        ESSENTIAL_PACKAGES.add(GMS_PKG);
-        ESSENTIAL_PACKAGES.add(GSF_PKG);
-        ESSENTIAL_PACKAGES.add("com.google.android.gsf.login");
-    }
+    // The login service is part of Play services on many modern devices.
+    private static final String OPTIONAL_LOGIN = "com.google.android.gsf.login";
+    private static final String[] MANAGED = {GSF_PKG, GMS_PKG, VENDING_PKG, OPTIONAL_LOGIN};
+    private static final String SPACE_UNAVAILABLE = "Cannot check this space. Reopen GMS Manager and retry.";
 
     public static boolean isGoogleService(String packageName) {
         return GOOGLE_SERVICE.contains(packageName);
@@ -75,68 +56,45 @@ public class GmsCore {
         return GOOGLE_APP.contains(str) || GOOGLE_SERVICE.contains(str);
     }
 
-    private static InstallResult installPackages(Set<String> list, int userId) {
-        BlackBoxCore blackBoxCore = BlackBoxCore.get();
-        for (String packageName : list) {
-            // Only the essential Google packages are installed (see
-            // ESSENTIAL_PACKAGES). Everything else is skipped so the
-            // Space stays clean and only what Google services need
-            // to run is added.
-            if (!ESSENTIAL_PACKAGES.contains(packageName)) {
-                continue;
-            }
-            if (blackBoxCore.isInstalled(packageName, userId)) {
-                continue;
-            }
-            try {
-                BlackBoxCore.getContext().getPackageManager().getApplicationInfo(packageName, 0);
-            } catch (PackageManager.NameNotFoundException e) {
-                // TwinSpace, 2026-11-27: com.google.android.gsf.login is
-                // OPTIONAL. On modern phones (e.g. realme, Android 16) it
-                // is not shipped as a standalone package — the login
-                // service was merged into Play Services years ago — so
-                // demanding it fails the whole GMS install (and rolls
-                // back Play Store / Play Services / GSF, see
-                // installGApps) on phones that never had it. The old
-                // install worked fine without it (it was silently
-                // skipped), which proves Play Store / Play Services /
-                // GSF run without it; only Google account sign-in needs
-                // it. Skip it and install the rest; a real missing
-                // essential package still fails honestly below.
-                if ("com.google.android.gsf.login".equals(packageName)) {
-                    android.util.Log.d(TAG, "Host is missing optional " + packageName + " — skipping; Google account sign-in may not work");
-                    continue;
+    // Read the actual Space. The general isInstalled fallback can answer
+    // from the phone's PackageManager when the virtual service is offline.
+    private static boolean complete(IBPackageManagerService space, int userId) throws RemoteException {
+        return space.isInstalled(GSF_PKG, userId) && space.isInstalled(GMS_PKG, userId)
+                && space.isInstalled(VENDING_PKG, userId);
+    }
+
+    public static synchronized InstallResult installGApps(int userId) {
+        try {
+            IBPackageManagerService space = BlackBoxCore.getBPackageManager().getServiceWithFallback();
+            if (space == null) return new InstallResult().installError(SPACE_UNAVAILABLE);
+
+            // Check the entire plan before changing the Space. Preserve existing
+            // apps and their data even if an install fails partway through.
+            List<String> missing = new ArrayList<>();
+            PackageManager host = BlackBoxCore.getContext().getPackageManager();
+            for (String pkg : MANAGED) {
+                if (space.isInstalled(pkg, userId)) continue;
+                try {
+                    host.getApplicationInfo(pkg, 0);
+                    missing.add(pkg);
+                } catch (PackageManager.NameNotFoundException e) {
+                    if (!OPTIONAL_LOGIN.equals(pkg)) {
+                        return new InstallResult().installError(pkg, "Host is missing " + pkg);
+                    }
                 }
-                return new InstallResult().installError(packageName, "Host is missing " + packageName);
             }
-            InstallResult installResult = blackBoxCore.installPackageAsUser(packageName, userId);
-            if (!installResult.success) {
-                return installResult;
+            for (String pkg : missing) {
+                if (space.isInstalled(pkg, userId)) continue;
+                InstallResult result = BlackBoxCore.get().installPackageAsUser(pkg, userId);
+                if (result == null) return new InstallResult().installError(SPACE_UNAVAILABLE);
+                if (!result.success) return result;
             }
-        }
-        return new InstallResult();
-    }
-
-    private static void uninstallPackages(Set<String> list, int userId) {
-        BlackBoxCore blackBoxCore = BlackBoxCore.get();
-        for (String packageName : list) {
-            blackBoxCore.uninstallPackageAsUser(packageName, userId);
-        }
-    }
-
-    public static InstallResult installGApps(int userId) {
-        Set<String> googleApps = new HashSet<>();
-
-        googleApps.addAll(GOOGLE_SERVICE);
-        googleApps.addAll(GOOGLE_APP);
-
-        InstallResult installResult = installPackages(googleApps, userId);
-        if (!installResult.success) {
-            uninstallGApps(userId);
-            return installResult;
+            if (!complete(space, userId)) return new InstallResult().installError(SPACE_UNAVAILABLE);
+        } catch (RemoteException | RuntimeException unavailable) {
+            return new InstallResult().installError(SPACE_UNAVAILABLE);
         }
         logAuthenticatorSelfCheck();
-        return installResult;
+        return new InstallResult();
     }
 
     /**
@@ -174,11 +132,23 @@ public class GmsCore {
         }
     }
 
-    public static void uninstallGApps(int userId) {
-        uninstallPackages(GOOGLE_SERVICE, userId);
-        uninstallPackages(GOOGLE_APP, userId);
+    public static synchronized boolean uninstallGApps(int userId) {
+        try {
+            IBPackageManagerService space = BlackBoxCore.getBPackageManager().getServiceWithFallback();
+            if (space == null) return false;
+            for (String pkg : MANAGED) {
+                if (space.isInstalled(pkg, userId)) {
+                    BlackBoxCore.get().uninstallPackageAsUser(pkg, userId);
+                }
+            }
+            for (String pkg : MANAGED) {
+                if (space.isInstalled(pkg, userId)) return false;
+            }
+            return true;
+        } catch (RemoteException | RuntimeException unavailable) {
+            return false;
+        }
     }
-
 
     public static boolean isSupportGms() {
         try {
@@ -190,6 +160,11 @@ public class GmsCore {
     }
 
     public static boolean isInstalledGoogleService(int userId) {
-        return BlackBoxCore.get().isInstalled(GMS_PKG, userId);
+        try {
+            IBPackageManagerService space = BlackBoxCore.getBPackageManager().getServiceWithFallback();
+            return space != null && complete(space, userId);
+        } catch (RemoteException | RuntimeException unavailable) {
+            return false;
+        }
     }
 }

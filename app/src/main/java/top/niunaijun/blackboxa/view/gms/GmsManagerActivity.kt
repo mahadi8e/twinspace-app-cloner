@@ -29,9 +29,8 @@ class GmsManagerActivity : LoadingActivity() {
         super.onCreate(savedInstanceState)
         setContentView(viewBinding.root)
         initToolbar(viewBinding.toolbarLayout.toolbar, R.string.gms_manager, true)
-        initViewModel()
-
         initRecyclerView()
+        initViewModel()
     }
 
     private fun initViewModel() {
@@ -61,22 +60,12 @@ class GmsManagerActivity : LoadingActivity() {
                 return@observe
             }
 
-            val items = mAdapter.getItems()
-            for (index in items.indices) {
-                val bean = items[index]
-                if (bean.userID == result.userID) {
-                    if (result.success) {
-                        bean.isInstalledGms = !bean.isInstalledGms
-                    }
-                    mAdapter.replaceAt( index,bean)
-                    break
-                }
-            }
-
-            hideLoading()
-
+            // Re-read the actual Space after success or a partial failure.
+            // Re-delivery of LiveData must never flip a switch a second time.
+            viewModel.mUpdateInstalledLiveData.value = null
+            viewModel.getInstalledUser()
+            viewModel.loadAuthenticatorTypes()
             if (result.success) {
-                viewModel.loadAuthenticatorTypes()
                 toast(result.msg)
             } else {
                 MaterialDialog(this).show {
@@ -95,17 +84,19 @@ class GmsManagerActivity : LoadingActivity() {
         mAdapter = RVAdapter<GmsBean>(this, GmsAdapter()).bind(viewBinding.recyclerView)
             .setItemClickListener { view, item, _ ->
                 val checkbox = view.findViewById<Switch>(R.id.checkbox)
+                // Keep the last confirmed state on cancel, back and outside taps.
+                checkbox.isChecked = item.isInstalledGms
                 if (item.isInstalledGms) {
-                    uninstallGms(item.userID, checkbox)
+                    uninstallGms(item.userID)
                 } else {
-                    installGms(item.userID, checkbox)
+                    installGms(item.userID)
                 }
             }
         viewBinding.recyclerView.layoutManager = LinearLayoutManager(this)
 
     }
 
-    private fun installGms(userID: Int, checkbox: Switch){
+    private fun installGms(userID: Int){
         MaterialDialog(this).show {
             title(R.string.enable_gms)
             message(R.string.enable_gms_hint)
@@ -113,13 +104,11 @@ class GmsManagerActivity : LoadingActivity() {
                 showLoading()
                 viewModel.installGms(userID)
             }
-            negativeButton(R.string.cancel){
-                checkbox.isChecked = !checkbox.isChecked
-            }
+            negativeButton(R.string.cancel)
         }
     }
 
-    private fun uninstallGms(userID: Int, checkbox: Switch){
+    private fun uninstallGms(userID: Int){
         MaterialDialog(this).show {
             title(R.string.disable_gms)
             message(R.string.disable_gms_hint)
@@ -127,9 +116,7 @@ class GmsManagerActivity : LoadingActivity() {
                 showLoading()
                 viewModel.uninstallGms(userID)
             }
-            negativeButton(R.string.cancel){
-                checkbox.isChecked = !checkbox.isChecked
-            }
+            negativeButton(R.string.cancel)
         }
     }
 

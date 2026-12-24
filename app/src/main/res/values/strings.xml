@@ -97,9 +97,9 @@
     <string name="gms_authenticator_unconfirmed">Google authenticator খুঁজে পাওয়া যায়নি। এই Space-এর Google services পরীক্ষা করুন।</string>
     <string name="jump_gms">Go to Gms Manager</string>
     <string name="enable_gms">Enable Service</string>
-    <string name="enable_gms_hint">Opening Google services can make youtube and other software that strongly rely on Google play services run normally.</string>
+    <string name="enable_gms_hint">Add missing Google services to this space? Existing apps and their data will be kept. Google sign-in may still be unavailable.</string>
     <string name="disable_gms">Disable Service</string>
-    <string name="disable_gms_hint">Clear the current Google service environment? Google service data will be cleared.</string>
+    <string name="disable_gms_hint">Remove Play Store, Play services and the Google services framework from this space? Their local data will be deleted.</string>
     <string name="no_gms">Currently, there is no Google service environment on mobile phones.</string>
     <string name="add_app">Add App</string>
     <string name="new_space">+  New Space</string>
@@ -111,7 +111,7 @@
     <string name="delete_space_hint">Delete %1$s and all its cloned apps and data?</string>
     <string name="choose_space">Choose Space</string>
     <string name="gms_prompt_title">Google services</string>
-    <string name="gms_prompt_message">This space does not have Google services yet. Apps cloned here may need the Play Store, Google Play Services and Google Services Framework to sign in and make purchases. Install Google services into this space now?</string>
+    <string name="gms_prompt_message">Add missing Google services to this space? This uses the Play Store, Play services and Google Services Framework installed on your phone. Google sign-in may still be unavailable.</string>
     <string name="gms_prompt_install">Install</string>
     <string name="gms_prompt_not_now">Not now</string>
     <string name="gms_installing">Installing Google services…</string>

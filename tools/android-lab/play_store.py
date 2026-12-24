@@ -10,6 +10,18 @@ from xml.etree import ElementTree as ET
 HOST = "com.twinspace.cloner"
 STORE = "com.android.vending"
 SIGNALS = {
+    "NO_SPACES": r"getGmsInstalledList: no users found",
+    "SPACE_READ_ERROR": r"getGmsInstalledList: (?:error|unexpected|isInstallGms failed)",
+    "SPACE_SERVICE_ERROR": r"UserManager service (?:is null|died)|Exception in getUsers",
+    "SPACE_PRESENT": r"getVmInstallList: userId=\d+, total users=[1-9]",
+    "STORE_ADDED": r"First app: com\.android\.vending\b",
+    "GMS_REGISTERED": r"GmsCore self-check: com\.google authenticator FOUND",
+    "GMS_UNREGISTERED": r"GmsCore self-check: com\.google authenticator MISSING",
+    "ABI_INCOMPATIBLE": r"wrong ELF class|unexpected e_machine|is for EM_|unsupported ABI",
+    "LOADER_ERROR": r"Failed to load native library|failed to load libblackbox",
+    "INSTALL_ERROR": r"InstallResult.*(?:fail|error|not support|missing)|Error installing APK",
+    "NO_PACKAGE_SERVICE": r"PackageManager service is null|using fallback isInstalled",
+    "NO_RENDER": r"No adapter attached|No layout manager attached",
     "SIGNATURE_MISSING": r"com.android.vending has null signatures",
     "SIGNATURE_INVALID": r"Google Play Store, but its signature is invalid",
     "SERVICE_INVALID": r"statusCode=SERVICE_INVALID\b",
@@ -59,6 +71,11 @@ def adb(*args, timeout=18):
         return result.stdout.decode("utf8", "replace")
     except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
         raise Failed("ADB_COMMAND_FAILED") from None
+
+
+def app_events(uid):
+    # Restrict even generic errors (such as a DNS timeout) to this app's UID.
+    return signals(adb("logcat", "--uid=" + uid, "-b", "main", "-b", "crash", "-d", "-v", "brief"))
 
 
 def snapshot():
@@ -148,7 +165,7 @@ def outcome(screen, events, in_clone):
     return screen or "NO_EMAIL_SCREEN"
 
 
-def play_store():
+def play_store(uid):
     stage("startup")
     adb("shell", "am", "start", "-W", "-n",
         HOST + "/top.niunaijun.blackboxa.view.main.WelcomeActivity", timeout=45)
@@ -169,15 +186,41 @@ def play_store():
         raise Failed("FOREIGN_PICKER")
     tap(target)
     stage("cloning")
-    wait_for("Google Play Store", "Play Store", seconds=58)
-    tap(wait_for("More options"))
-    tap(wait_for("Setting"))
-    stage("services")
-    tap(wait_for("GMS Manager"))
-    toggle = wait_for("#checkbox")
-    if toggle.get("checked") != "true":
-        tap(toggle)
-        tap(wait_for("Done"))
+    # First check that the picker has actually closed. Newly cloned Play
+    # Store may offer an explicit install of the missing services.
+    until = time.monotonic() + 64
+    accepted = False
+    while time.monotonic() < until:
+        nodes = snapshot()
+        later = find(nodes, "Later", "Not now", "Don't allow", "Don’t allow")
+        if find(nodes, "Google services") and find(nodes, "Install") and not accepted:
+            stage("install-offer")
+            tap(find(nodes, "Install"))
+            accepted = True
+        elif later:
+            tap(later)
+        elif find(nodes, "#spaceName") and find(nodes, "Google Play Store", "Play Store"):
+            break
+        else:
+            time.sleep(0.6)
+    else:
+        raise Failed("CLONE_TILE_MISSING")
+    if not accepted:
+        stage("settings")
+        tap(wait_for("More options"))
+        tap(wait_for("Setting"))
+        stage("services")
+        tap(wait_for("GMS Manager"))
+        wait_for("#authenticatorStatus")
+        try:
+            toggle = wait_for("#checkbox", seconds=20)
+        except Failed:
+            raise Failed("GMS_SPACE_ROW_MISSING") from None
+        if toggle.get("checked") != "true":
+            tap(toggle)
+            stage("install-confirmation")
+            tap(wait_for("Done"))
+        stage("authenticator")
         until = time.monotonic() + 70
         while time.monotonic() < until:
             nodes = snapshot()
@@ -191,9 +234,21 @@ def play_store():
             time.sleep(1)
         else:
             raise Failed("GMS_NOT_READY")
-    adb("shell", "input", "keyevent", "BACK")
-    wait_for("GMS Manager")
-    adb("shell", "input", "keyevent", "BACK")
+        adb("shell", "input", "keyevent", "BACK")
+        wait_for("GMS Manager")
+        adb("shell", "input", "keyevent", "BACK")
+    else:
+        stage("authenticator")
+        until = time.monotonic() + 75
+        while time.monotonic() < until:
+            events = app_events(uid)
+            if "GMS_REGISTERED" in events:
+                break
+            if "GMS_UNREGISTERED" in events:
+                raise Failed("GMS_NOT_READY")
+            time.sleep(1)
+        else:
+            raise Failed("GMS_INSTALL_TIMEOUT")
     stage("home")
     tile = wait_for("Google Play Store", "Play Store")
     if tile.get("package") != HOST:
@@ -227,16 +282,41 @@ def clone_focused():
                if "mCurrentFocus" in line or "mFocusedApp" in line)
 
 
+def native_reference():
+    # Compare with the system Store on this same fresh AVD. No account
+    # or text is entered here. This result never contributes to a pass.
+    adb("shell", "am", "force-stop", HOST)
+    adb("shell", "monkey", "-p", STORE, "-c", "android.intent.category.LAUNCHER", "1")
+    until = time.monotonic() + 72
+    tapped = False
+    while time.monotonic() < until:
+        nodes = snapshot()
+        screen = login_result(nodes)
+        if screen and not clone_focused():
+            return screen
+        button = find(nodes, "Sign in", "Add account")
+        if button and not tapped and button.get("package") == STORE:
+            tap(button)
+            tapped = True
+        time.sleep(0.6)
+    return "NO_EMAIL_SCREEN" if tapped else "NATIVE_START_UNAVAILABLE"
+
+
 def main():
     if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("LAB_RUNNER") != "github-hosted"
             or os.environ.get("ANDROID_SERIAL") != "emulator-5554"
             or adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"):
         raise SystemExit("Only disposable GitHub-hosted emulators are supported.")
+    identity = adb("shell", "pm", "list", "packages", "-U", HOST)
+    uid_match = re.search(r"package:com\.twinspace\.cloner uid:(\d+)\b", identity)
+    if not uid_match:
+        raise SystemExit("Unable to identify the installed TwinSpace UID.")
+    uid = uid_match.group(1)
     try:
-        screen = play_store()
+        screen = play_store(uid)
     except Failed as problem:
         screen = str(problem)
-    events = signals(adb("logcat", "-b", "main", "-b", "crash", "-d", "-v", "brief"))
+    events = app_events(uid)
     result = outcome(screen, events, clone_focused())
     report("Observed · " + (", ".join(sorted(events)) or "no known log markers"))
     report("Result · " + result)
@@ -245,6 +325,14 @@ def main():
         ids = {key(n) for n in LAST if n.get("package") in (HOST, "android")
                and re.fullmatch(r"[A-Za-z_]{1,44}", key(n))}
         report("Visible controls · " + (", ".join(sorted(ids)[:30]) or "none"))
+        for control in ("authenticatorStatus", "recyclerView", "spaceGrid"):
+            node = find(LAST, "#" + control)
+            if node and re.fullmatch(r"[0-9,\[\]]+", node.get("bounds", "")):
+                report(control + " bounds · " + node["bounds"])
+        try:
+            report("System Store reference · " + native_reference())
+        except Failed:
+            report("System Store reference · UNAVAILABLE")
         return 1
     report("Stopped before entering an account. Login and password verification were not tested.")
     return 0

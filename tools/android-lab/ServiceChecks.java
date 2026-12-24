@@ -51,6 +51,11 @@ public final class ServiceChecks {
             check(installGApps(2).success && state.size() == 4, "repeat install");
             check(uninstallGApps(2) && state.equals(Set.of(independent)), "managed packages only");
         }
+        BlackBoxCore.reads = 0;
+        BlackBoxCore.service = 2;
+        state.add(VENDING_PKG);
+        check(installGApps(2).success && state.containsAll(packages), "recover missing binder");
+        check(BlackBoxCore.reads == 2, "single retry");
         for (int unavailable : new int[]{-1, 0}) {
             state.addAll(packages);
             BlackBoxCore.service = unavailable;

@@ -3,6 +3,7 @@ package top.niunaijun.blackboxa.view.gms
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
 import android.widget.Switch
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -37,18 +38,26 @@ class GmsManagerActivity : LoadingActivity() {
         viewModel = ViewModelProvider(this, InjectionUtil.getGmsFactory())[GmsViewModel::class.java]
         showLoading()
 
-        viewModel.mInstalledLiveData.observe(this) {
+        viewBinding.retrySpaces.setOnClickListener {
+            showLoading()
+            viewModel.getInstalledUser()
+        }
+        viewModel.mInstalledLiveData.observe(this) { spaces ->
             hideLoading()
-            mAdapter.setItems(it)
-            if (it.isNullOrEmpty()) {
-                // The Space list came back empty (the engine service was
-                // not ready). Tell the user instead of a blank screen.
-                toast("No spaces found. Please go back and try again.")
+            mAdapter.setItems(spaces)
+            val empty = spaces.isNullOrEmpty()
+            viewBinding.retrySpaces.visibility = if (empty) View.VISIBLE else View.GONE
+            viewBinding.recyclerView.visibility = if (empty) View.GONE else View.VISIBLE
+            if (empty) {
+                viewBinding.authenticatorStatus.setText(R.string.gms_spaces_empty)
+            } else {
+                viewModel.loadAuthenticatorTypes()
             }
         }
 
         // The authenticator starts sign-in. Its presence cannot confirm check-in.
         viewModel.authenticatorTypesLiveData.observe(this) { types ->
+            if (viewModel.mInstalledLiveData.value.isNullOrEmpty()) return@observe
             viewBinding.authenticatorStatus.setText(
                 if (types.orEmpty().contains("com.google")) R.string.gms_authenticator_found
                 else R.string.gms_authenticator_unconfirmed
@@ -64,7 +73,6 @@ class GmsManagerActivity : LoadingActivity() {
             // Re-delivery of LiveData must never flip a switch a second time.
             viewModel.mUpdateInstalledLiveData.value = null
             viewModel.getInstalledUser()
-            viewModel.loadAuthenticatorTypes()
             if (result.success) {
                 toast(result.msg)
             } else {
@@ -77,7 +85,6 @@ class GmsManagerActivity : LoadingActivity() {
         }
 
         viewModel.getInstalledUser()
-        viewModel.loadAuthenticatorTypes()
     }
 
     private fun initRecyclerView() {

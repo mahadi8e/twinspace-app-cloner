@@ -19,7 +19,7 @@ public abstract class BlackManager<Service extends IInterface> {
     private final AtomicBoolean mServiceCreationFailed = new AtomicBoolean(false);
     private long mLastRetryTime = 0;
     private long mLastServiceCreationTime = 0;
-    private static final long RETRY_TIMEOUT_MS = 2000; 
+    public static final long RETRY_TIMEOUT_MS = 2000;
     private static final long MIN_SERVICE_CREATION_INTERVAL_MS = 50; 
     
     

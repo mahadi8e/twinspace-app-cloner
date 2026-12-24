@@ -11,6 +11,15 @@ SOURCE = ROOT / "Bcore/src/main/java" / CORE.replace(".", "/") / "core/GmsCore.j
 
 # No emulator, real packages, accounts or network calls in this test.
 STUBS = {
+    CORE + ".fake.frameworks.BlackManager": """
+        public class BlackManager { public static final long RETRY_TIMEOUT_MS = 1; }
+    """,
+    "android.os.Looper": """
+        public class Looper {
+            public static Looper myLooper() { return null; }
+            public static Looper getMainLooper() { return new Looper(); }
+        }
+    """,
     "android.os.RemoteException": "public class RemoteException extends Exception {}",
     "android.accounts.AuthenticatorDescription": """
         public class AuthenticatorDescription { public String type; }
@@ -18,6 +27,7 @@ STUBS = {
     "android.util.Log": """
         public class Log {
             public static int d(String tag, String text) { return 0; }
+            public static int w(String tag, String text) { return 0; }
             public static int e(String tag, String text) { return 0; }
         }
     """,
@@ -68,11 +78,12 @@ STUBS = {
             public static PackageManager getPackageManager() { return new PackageManager(); }
 
             public static String fail, missing;
-            public static int service = 1;
+            public static int service = 1, reads = 0;
             public final Set<String> state = new HashSet<>();
 
             public IBPackageManagerService getServiceWithFallback() {
-                if (service == 0) return null;
+                reads++;
+                if (service == 0 || (service == 2 && reads == 1)) return null;
                 return (pkg, id) -> {
                     if (service < 0) throw new android.os.RemoteException();
                     return id == 2 && state.contains(pkg);

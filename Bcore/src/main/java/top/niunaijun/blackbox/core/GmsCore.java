@@ -2,6 +2,7 @@ package top.niunaijun.blackbox.core;
 
 import android.accounts.AuthenticatorDescription;
 import android.content.pm.PackageManager;
+import android.os.Looper;
 import android.os.RemoteException;
 
 import java.util.ArrayList;
@@ -12,6 +13,7 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.core.system.pm.IBPackageManagerService;
 import top.niunaijun.blackbox.entity.pm.InstallResult;
 import top.niunaijun.blackbox.fake.frameworks.BAccountManager;
+import top.niunaijun.blackbox.fake.frameworks.BlackManager;
 
 
 public class GmsCore {
@@ -64,33 +66,61 @@ public class GmsCore {
     }
 
     public static synchronized InstallResult installGApps(int userId) {
-        try {
-            IBPackageManagerService space = BlackBoxCore.getBPackageManager().getServiceWithFallback();
-            if (space == null) return new InstallResult().installError(SPACE_UNAVAILABLE);
+        // Both setup entry points use workers. When the binder drops, make
+        // one fresh, idempotent plan after BlackManager permits reconnection.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                InstallResult result = installMissing(userId);
+                if (result != null) return result;
+            } catch (RemoteException disconnected) {
+                android.util.Log.w("GmsCore", "GMS_SETUP_DISCONNECTED");
+            } catch (RuntimeException failed) {
+                android.util.Log.e("GmsCore", "GMS_SETUP_EXCEPTION");
+                break;
+            }
+            if (attempt != 0 || Looper.myLooper() == Looper.getMainLooper()) break;
+            android.util.Log.w("GmsCore", "GMS_SETUP_RECONNECT");
+            try {
+                Thread.sleep(BlackManager.RETRY_TIMEOUT_MS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return new InstallResult().installError(SPACE_UNAVAILABLE);
+    }
 
-            // Check the entire plan before changing the Space. Preserve existing
-            // apps and their data even if an install fails partway through.
-            List<String> missing = new ArrayList<>();
-            PackageManager host = BlackBoxCore.getContext().getPackageManager();
-            for (String pkg : MANAGED) {
-                if (space.isInstalled(pkg, userId)) continue;
-                try {
-                    host.getApplicationInfo(pkg, 0);
-                    missing.add(pkg);
-                } catch (PackageManager.NameNotFoundException e) {
-                    if (!OPTIONAL_LOGIN.equals(pkg)) {
-                        return new InstallResult().installError(pkg, "Host is missing " + pkg);
-                    }
+    // Null denotes lost contact with the Space. Do not retry a rejected APK.
+    private static InstallResult installMissing(int userId) throws RemoteException {
+        IBPackageManagerService space = BlackBoxCore.getBPackageManager().getServiceWithFallback();
+        if (space == null) return null;
+
+        // Check the entire plan before changing the Space. Preserve existing
+        // apps and their data even if an install fails partway through.
+        List<String> missing = new ArrayList<>();
+        PackageManager host = BlackBoxCore.getContext().getPackageManager();
+        for (String pkg : MANAGED) {
+            if (space.isInstalled(pkg, userId)) continue;
+            try {
+                host.getApplicationInfo(pkg, 0);
+                missing.add(pkg);
+            } catch (PackageManager.NameNotFoundException e) {
+                if (!OPTIONAL_LOGIN.equals(pkg)) {
+                    return new InstallResult().installError(pkg, "Host is missing " + pkg);
                 }
             }
-            for (String pkg : missing) {
-                if (space.isInstalled(pkg, userId)) continue;
-                InstallResult result = BlackBoxCore.get().installPackageAsUser(pkg, userId);
-                if (result == null) return new InstallResult().installError(SPACE_UNAVAILABLE);
-                if (!result.success) return result;
+        }
+        for (String pkg : missing) {
+            if (space.isInstalled(pkg, userId)) continue;
+            InstallResult result = BlackBoxCore.get().installPackageAsUser(pkg, userId);
+            if (result == null) return null;
+            if (!result.success) {
+                android.util.Log.e("GmsCore", "GMS_SETUP_REJECTED " + pkg);
+                return result;
             }
-            if (!complete(space, userId)) return new InstallResult().installError(SPACE_UNAVAILABLE);
-        } catch (RemoteException | RuntimeException unavailable) {
+        }
+        if (!complete(space, userId)) {
+            android.util.Log.w("GmsCore", "GMS_SETUP_INCOMPLETE");
             return new InstallResult().installError(SPACE_UNAVAILABLE);
         }
         logAuthenticatorSelfCheck();

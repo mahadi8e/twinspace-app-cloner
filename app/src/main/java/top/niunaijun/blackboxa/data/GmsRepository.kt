@@ -2,9 +2,12 @@ package top.niunaijun.blackboxa.data
 
 import android.util.Log
 import androidx.lifecycle.MutableLiveData
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.system.user.BUserInfo
 import top.niunaijun.blackbox.fake.frameworks.BAccountManager
+import top.niunaijun.blackbox.fake.frameworks.BlackManager
 import top.niunaijun.blackboxa.R
 import top.niunaijun.blackboxa.app.AppManager
 import top.niunaijun.blackboxa.bean.GmsBean
@@ -17,35 +20,25 @@ class GmsRepository {
 
     private val TAG = "GmsRepository"
 
-    fun getGmsInstalledList(mInstalledLiveData: MutableLiveData<List<GmsBean>>) {
+    suspend fun getGmsInstalledList(mInstalledLiveData: MutableLiveData<List<GmsBean>>) {
         val userList = arrayListOf<GmsBean>()
 
         try {
-            // TwinSpace: the Space list comes from the engine's
-            // USER_MANAGER service, which may not be ready the instant
-            // this screen opens (the black process is still starting).
-            // Retry a few times before giving up, like getVmInstallList
-            // does for the app list.
+            // BlackManager temporarily rejects new connections after a binder
+            // failure. Allow one read after that window, only for an empty list.
             var users: List<BUserInfo>? = null
-            var retryCount = 0
-            while ((users == null || users.isEmpty()) && retryCount < 3) {
+            val waits = longArrayOf(0, 300, BlackManager.RETRY_TIMEOUT_MS)
+            for ((index, wait) in waits.withIndex()) {
+                if (wait > 0) delay(wait)
                 try {
                     users = BlackBoxCore.get().users
                 } catch (e: Exception) {
-                    Log.e(TAG, "getGmsInstalledList: error getting users, attempt ${retryCount + 1}: ${e.message}")
+                    Log.e(TAG, "getGmsInstalledList: error getting users, attempt " + (index + 1))
                 }
-                if (users.isNullOrEmpty()) {
-                    retryCount++
-                    if (retryCount < 3) {
-                        try {
-                            Thread.sleep(300)
-                        } catch (ignored: InterruptedException) {
-                        }
-                    }
-                }
+                if (!users.isNullOrEmpty()) break
             }
             if (users.isNullOrEmpty()) {
-                Log.w(TAG, "getGmsInstalledList: no users found after $retryCount attempts")
+                Log.w(TAG, "getGmsInstalledList: no users found after " + waits.size + " attempts")
             }
 
             users?.forEach {
@@ -65,6 +58,8 @@ class GmsRepository {
                     Log.e(TAG, "getGmsInstalledList: error processing user ${it?.id}: ${e.message}")
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Log.e(TAG, "getGmsInstalledList: unexpected error: ${e.message}")
         } finally {

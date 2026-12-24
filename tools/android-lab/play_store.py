@@ -17,6 +17,15 @@ SIGNALS = {
     "GMS_PERMISSION_ERROR": r"SecurityException.*(?:com\.android\.vending|com\.google\.android\.gms)",
     "GMS_MISSING_CLASS": r"ClassNotFoundException.*com\.google\.android\.",
     "APP_PROCESS_ERROR": r"FATAL EXCEPTION:.*|ANR in com\.twinspace\.cloner",
+    "TLS_FAILURE": r"SSLHandshakeException|CertPathValidatorException",
+    "CONNECTION_ERROR": r"(?:java\.net\.)?ConnectException|ERR_CONNECTION_[A-Z_]+",
+    "NO_CONNECTIVITY": r"ERR_INTERNET_DISCONNECTED|Network is unreachable|No route to host",
+    "WEB_ERROR": r"net::ERR_[A-Z_]+",
+    "SETUP_RECONNECT": r"GMS_SETUP_RECONNECT",
+    "SETUP_DISCONNECTED": r"GMS_SETUP_DISCONNECTED",
+    "SETUP_EXCEPTION": r"GMS_SETUP_EXCEPTION",
+    "SETUP_INCOMPLETE": r"GMS_SETUP_INCOMPLETE",
+    "SETUP_REJECTED": r"GMS_SETUP_REJECTED",
     "NO_SPACES": r"getGmsInstalledList: no users found",
     "SPACE_READ_ERROR": r"getGmsInstalledList: (?:error|unexpected|isInstallGms failed)",
     "SPACE_SERVICE_ERROR": r"UserManager service (?:is null|died)|Exception in getUsers",
@@ -223,7 +232,11 @@ def play_store(uid):
             tap(wait_for("GMS Manager"))
             wait_for("#authenticatorStatus")
             try:
-                toggle = wait_for("#checkbox", seconds=18)
+                toggle = wait_for("#checkbox", "#retrySpaces", seconds=18)
+                if key(toggle) == "retrySpaces":
+                    report("GMS Manager · retrying an empty list once")
+                    tap(toggle)
+                    toggle = wait_for("#checkbox", seconds=18)
                 break
             except Failed:
                 if visit:
@@ -306,7 +319,20 @@ def screen_markers(nodes):
         "NO_NETWORK": "network connection", "SIGN_IN": "sign in",
         "UPDATING": "updating", "UPDATE_REQUIRED": "update google play services",
         "EMAIL_LABEL": "email or phone", "HOME": "+ new space", "NOT_RESPONDING": "isn't responding",
-        "VERIFY_DEVICE": "verify", "ERROR_PAGE": "something went wrong"
+        "VERIFY_DEVICE": "verify", "ERROR_PAGE": "something went wrong",
+        "NETWORK": "network", "SERVERS": "servers", "WIFI": "wi-fi",
+        "INTERNET": "internet", "CONNECTION": "connection", "SKIP": "skip",
+        "REQUIRED": "required", "FAILED": "failed", "ERROR": "error",
+        "UPDATE": "update", "CONTINUE": "continue", "NEXT": "next",
+        "NOT_AVAILABLE": "unavailable", "CHECKING_UPDATES": "checking for updates",
+        "SIGN_IN_ERROR": "sign-in failed", "CANT_SIGN_IN": "can’t sign in",
+        "COULDNT": "couldn’t", "BLOCKED": "blocked", "UNSUPPORTED": "not supported",
+        "TRY_LATER": "later", "SECURITY": "security", "BROWSER": "browser",
+        "CERTIFICATION": "certified", "PLAY_SERVICES": "play services",
+        "ACCOUNT": "account", "PHONE": "phone", "REVIEW": "review",
+        "SPACE_UNAVAILABLE": "cannot check this space", "HOST_MISSING": "host is missing",
+        "PACKAGE_ERROR": "apk error", "ABI_ERROR": "abi not supported",
+        "RESTART": "restart", "LANGUAGE": "language", "VERIFY": "verification"
     }.items() if term in words}
     if any(n.get("class", "").endswith("EditText") for n in nodes):
         markers.add("INPUT")
@@ -350,6 +376,9 @@ def main():
             or os.environ.get("ANDROID_SERIAL") != "emulator-5554"
             or adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"):
         raise SystemExit("Only disposable GitHub-hosted emulators are supported.")
+    network = adb("shell", "dumpsys", "connectivity")
+    validated = any("NetworkAgentInfo" in line and "VALIDATED" in line for line in network.splitlines())
+    report("Android network validation · " + ("observed" if validated else "not confirmed"))
     identity = adb("shell", "pm", "list", "packages", "-U", HOST)
     uid_match = re.search(r"package:com\.twinspace\.cloner uid:(\d+)\b", identity)
     if not uid_match:

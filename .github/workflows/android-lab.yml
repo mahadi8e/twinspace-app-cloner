@@ -31,6 +31,12 @@ jobs:
       (github.event_name != 'workflow_run' ||
         (github.event.workflow_run.conclusion == 'success' &&
          github.event.workflow_run.head_repository.full_name == github.repository))
+    strategy:
+      fail-fast: false
+      matrix:
+        setup: >-
+          ${{ fromJSON(github.event_name == 'workflow_run' && '["offer","manager"]' ||
+            (github.event_name == 'push' || inputs.setup == 'manager') && '["manager"]' || '["offer"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -63,7 +69,7 @@ jobs:
           echo "Build [$RUN]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN) · $sha" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$GITHUB_EVENT_NAME" == push ]] && ! git diff --quiet "$sha" HEAD -- app Bcore compiler black-reflection gradle build.gradle settings.gradle gradle.properties; then
             echo "New app code is pending a build. Its workflow_run will test the new APK."
-            echo "pending=true" >> "$GITHUB_OUTPUT"
+            echo "Only the local regression checks ran here. The emulator results will be in the lab run after the new build." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           echo "run_id=$RUN" >> "$GITHUB_OUTPUT"
@@ -78,6 +84,6 @@ jobs:
       - name: Test the clone on a clean Android 16 Play Store emulator
         if: steps.source.outputs.run_id
         env:
-          LAB_SETUP: ${{ inputs.setup || (github.event_name == 'push' && 'manager') || 'offer' }}
+          LAB_SETUP: ${{ matrix.setup }}
           LAB_RUNNER: ${{ runner.environment }}
         run: bash tools/android-lab/run.sh "$RUNNER_TEMP/twin-apk"

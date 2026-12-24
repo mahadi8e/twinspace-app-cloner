@@ -92,6 +92,8 @@
     <string name="vpn_prompt_not_now">Not now</string>
     <string name="disable_flag_secure">Disable Flag Secure</string>
     <string name="disable_flag_secure_summary">Allow screenshots and screen recording in apps</string>
+    <string name="gms_spaces_empty">কোনো Space পাওয়া যায়নি। আগে একটি অ্যাপ ক্লোন করুন। Space আগে থেকেই থাকলে আবার চেষ্টা করুন।</string>
+    <string name="gms_retry">আবার চেষ্টা করুন</string>
     <string name="gms_manager">GMS Manager</string>
     <string name="gms_authenticator_found">Google authenticator পাওয়া গেছে। অ্যাকাউন্ট যোগ করতে Play Store থেকে Sign in করুন।</string>
     <string name="gms_authenticator_unconfirmed">Google authenticator খুঁজে পাওয়া যায়নি। এই Space-এর Google services পরীক্ষা করুন।</string>

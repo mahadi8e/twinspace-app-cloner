@@ -28,6 +28,16 @@
             android:text="Google authenticator যাচাই করা হচ্ছে…"
             app:layout_constraintTop_toBottomOf="@id/toolbar_layout" />
 
+    <Button
+            android:id="@+id/retrySpaces"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/gms_retry"
+            android:visibility="gone"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/authenticatorStatus" />
+
     <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/recyclerView"
             android:layout_width="match_parent"

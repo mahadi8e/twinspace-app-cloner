@@ -1,6 +1,6 @@
 # TwinSpace Android lab
 
-[Open the Android lab](https://github.com/mahadi8e/twinspace-app-cloner/actions/workflows/android-lab.yml) to check the signed release after a change to `main`. Each successful release build queues a clean Android 16 emulator. A lab-only change reuses the last successful build when the app sources match. Release runs accept the install offer when available. Lab-only pushes also exercise the manual GMS Manager route. To repeat an older run, choose **Run workflow** on `main` and enter the **build** run ID. Choose **offer** or **manager** for the setup route. The signed release artifact must still be available.
+[Open the Android lab](https://github.com/mahadi8e/twinspace-app-cloner/actions/workflows/android-lab.yml) to check the signed release after a change to `main`. Each successful release build tests both setup routes in separate clean Android 16 emulators. A lab-only change reuses the last successful build when the app sources match. Lab-only pushes exercise the manual GMS Manager route. To repeat an older run, choose **Run workflow** on `main` and enter the **build** run ID. Choose **offer** or **manager** for the setup route. The signed release artifact must still be available.
 
 ## What the test checks
 

@@ -13,7 +13,7 @@ The test stops before entering an account. The only text typed is the package se
 
 ## Reading a failed run
 
-Open the run summary and follow the build link to identify the APK under test. Check the last **Stage**, the observed markers and the **Result** together. Individual markers can have multiple causes.
+Open the run summary and follow the build link to identify the APK under test. Check the last **Stage**, the observed markers and the **Result** together. Compare **Before request** with **After request** to distinguish an earlier startup crash from a sign-in failure. Crash categories are grouped by exception. Only a new account request after the tap can confirm the sign-in path. An unrelated startup crash still fails the overall stability check. Individual markers can have multiple causes.
 
 | Result | What to check next |
 | --- | --- |

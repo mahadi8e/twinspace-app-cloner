@@ -1,4 +1,6 @@
 import unittest
+from unittest.mock import patch
+from play_store import SignInAttempt, crash_groups
 from play_store import login_result, signals, outcome, screen_markers, visual_markers, crash_markers
 
 
@@ -80,3 +82,40 @@ class AccountFlow(unittest.TestCase):
         self.assertEqual(crash_markers(sample),
                          {"ANDROID_RUNTIME", "PROCESS_SERVICES", "SERVICE_START",
                           "SECURITY_EXCEPTION", "PERMISSION_DENIAL", "APP_FRAME"})
+
+    def test_before_request_cannot_supply_a_new_account_request(self):
+        attempt = SignInAttempt()
+        self.assertEqual(attempt.combined({"ACCOUNT_REQUEST"}), {"ACCOUNT_REQUEST"})
+        attempt.before = {"ACCOUNT_REQUEST", "AUTHENTICATOR_RETURNED", "GMS_REGISTERED"}
+        self.assertEqual(attempt.combined(set()), {"GMS_REGISTERED"})
+        self.assertEqual(outcome("EMAIL_SCREEN", attempt.combined(set()), True), "CLONE_NOT_CONFIRMED")
+        self.assertEqual(outcome("EMAIL_SCREEN", attempt.combined({"ACCOUNT_REQUEST"}), True),
+                         "EMAIL_SCREEN")
+        attempt.before.add("APP_PROCESS_ERROR")
+        self.assertEqual(outcome("EMAIL_SCREEN", attempt.combined({"ACCOUNT_REQUEST"}), True),
+                         "APP_PROCESS_ERROR")
+
+    def test_each_runtime_failure_has_its_own_categories(self):
+        log = """E/AndroidRuntime: FATAL EXCEPTION: main
+            Process: com.android.vending
+            SecurityException: REORDER_TASKS
+            E/AndroidRuntime: FATAL EXCEPTION: main
+            Process: com.google.android.gms
+            SecurityException: QUERY_ADVANCED_PROTECTION_MODE private@example.invalid"""
+        groups = crash_groups(log)
+        self.assertEqual(len(groups), 2)
+        for group in groups:
+            self.assertIn("SECURITY_EXCEPTION", group)
+            self.assertEqual("PROCESS_STORE" in group, "TASK_REORDER" in group)
+            self.assertEqual("PROCESS_SERVICES" in group, "PROTECTION_QUERY" in group)
+            self.assertNotIn("private@example.invalid", str(group))
+
+    def test_phase_boundary_keeps_repeated_errors(self):
+        attempt = SignInAttempt()
+        with patch("play_store.report"), patch("play_store.adb") as adb:
+            adb.side_effect = ["FATAL EXCEPTION: main", "", ""]
+            attempt.start("10001")
+            adb.assert_called_with("logcat", "-b", "main", "-b", "crash", "-c")
+        self.assertEqual(attempt.before, {"APP_PROCESS_ERROR"})
+        self.assertEqual(attempt.combined({"ACCOUNT_REQUEST", "APP_PROCESS_ERROR"}),
+                         {"ACCOUNT_REQUEST", "APP_PROCESS_ERROR"})

@@ -101,6 +101,21 @@ CRASH_MARKERS = {
     "PERMISSION_DENIAL": r"Permission denial|requires .*permission|permission denied",
     "PRIVILEGED_OPERATION": r"only (?:the )?system|privileged permission|signature permission",
     "CALLER_IDENTITY": r"does not belong to|unknown calling package|does not match (?:the )?calling",
+    "TASK_REORDER": r"\bREORDER_TASKS\b",
+    "PROTECTION_QUERY": r"\bQUERY_ADVANCED_PROTECTION_MODE\b",
+    "RECEIVER_REGISTRATION": r"RECEIVER_(?:NOT_)?EXPORTED|registerReceiver",
+    "APP_OPS": r"\bAppOpsManager\b|\bIAppOpsService\b",
+    "WINDOW_POLICY": r"\bWindowManagerService\b|permission denied for window type",
+    "PACKAGE_POLICY": r"\bPackageManagerService\b|IPackageManager\$Stub",
+    "SYSTEM_SETTINGS": r"\bWRITE_SECURE_SETTINGS\b|SettingsProvider",
+    "PLATFORM_ID_CHECK": r"not in uid|not owned by uid|uid mismatch|not associated with uid"
+                         r"|does not match uid|does not match the given uid|not registered under uid"
+                         r"|not the same as the caller|package .* does not match|not a valid package"
+                         r"|package .* doesn't belong|not from uid|package .* not in uid",
+    "ACCOUNT_POLICY": r"AccountManagerService|IAccountManager\$Stub",
+    "FOREGROUND_POLICY": r"\bstartForeground\b|ForegroundServiceTypeException",
+    "NOTIFICATIONS": r"NotificationManagerService|INotificationManager\$Stub",
+    "USER_BOUNDARY": r"INTERACT_ACROSS_USERS|access user \d+",
     "PACKAGE_MISSING": r"NameNotFoundException",
     "NULL_REFERENCE": r"NullPointerException",
     "MISSING_METHOD": r"NoSuchMethod(?:Error|Exception)",
@@ -127,6 +142,24 @@ CRASH_MARKERS = {
 
 def crash_markers(log):
     return {tag for tag, pattern in CRASH_MARKERS.items() if re.search(pattern, log, re.I)}
+
+
+def crash_groups(log):
+    """Group markers by individual AndroidRuntime exception, keeping no messages."""
+    groups = set()
+    for block in re.split(r"(?=FATAL EXCEPTION:)", log):
+        if block.startswith("FATAL EXCEPTION:"):
+            groups.add(tuple(sorted(crash_markers(block))))
+    return sorted(groups)
+
+
+def report_crashes(uid, phase):
+    log = adb("logcat", "--uid=" + uid, "-b", "crash", "-d", "-v", "brief")
+    groups = crash_groups(log)
+    for group in groups[:8]:
+        report(phase + " crash · " + ", ".join(group))
+    if not groups:
+        report(phase + " crash · " + (", ".join(sorted(crash_markers(log))) or "none"))
 
 
 def app_events(uid):
@@ -221,7 +254,29 @@ def outcome(screen, events, in_clone):
     return screen or "NO_EMAIL_SCREEN"
 
 
-def play_store(uid):
+class SignInAttempt:
+    def __init__(self):
+        self.before = None
+        self.screens = set()
+
+    def start(self, uid):
+        previous = app_events(uid)
+        report("Before request · " + (", ".join(sorted(previous)) or "none"))
+        report_crashes(uid, "Before request")
+        # The workflow owns this fresh emulator. Mark the boundary immediately
+        # before the tap so repeated events remain visible in both phases.
+        adb("logcat", "-b", "main", "-b", "crash", "-c")
+        self.before = previous
+
+    def combined(self, latest):
+        if self.before is None:
+            return latest
+        # Any earlier crash still fails the test. Only a fresh account request
+        # can establish that the observed login belongs to this attempt.
+        return (self.before - {"ACCOUNT_REQUEST", "AUTHENTICATOR_RETURNED"}) | latest
+
+
+def play_store(uid, attempt):
     stage("startup")
     adb("shell", "am", "start", "-W", "-n",
         HOST + "/top.niunaijun.blackboxa.view.main.WelcomeActivity", timeout=45)
@@ -329,6 +384,8 @@ def play_store(uid):
     until = time.monotonic() + 95
     while time.monotonic() < until:
         nodes = snapshot()
+        if tapped:
+            attempt.screens.update(screen_markers(nodes))
         screen = login_result(nodes)
         if screen:
             return screen
@@ -337,7 +394,7 @@ def play_store(uid):
             if not clone_focused():
                 raise Failed("HOST_STORE_OPENED")
             stage("sign-in")
-            report("Before request · " + (", ".join(sorted(app_events(uid))) or "none"))
+            attempt.start(uid)
             tap(button)
             tapped = True
         elif not seen and any("checking info" in t for n in nodes for t in labels(n)):
@@ -372,6 +429,12 @@ def screen_markers(nodes):
         "ACCOUNT": "account", "PHONE": "phone", "REVIEW": "review",
         "SPACE_UNAVAILABLE": "cannot check this space", "HOST_MISSING": "host is missing",
         "PACKAGE_ERROR": "apk error", "ABI_ERROR": "abi not supported",
+        "PHONE_SETUP": "set up your phone", "USE_ANOTHER_DEVICE": "another device",
+        "PHONE_SIGN_IN": "sign in with your phone", "QR_OPTION": "qr code",
+        "EMAIL_OPTION": "use your email", "EMAIL_ENTRY": "enter your email",
+        "USE_ACCOUNT": "use your google account", "CHOOSER": "choose an account",
+        "ADD_ACCOUNT": "add account", "SIGN_IN_REQUIRED": "sign in to your google account",
+        "FORGOT_EMAIL": "forgot email", "OTHER_OPTIONS": "other options",
         "RESTART": "restart", "LANGUAGE": "language", "VERIFY": "verification"
     }.items() if term in words}
     if any(n.get("class", "").endswith("EditText") for n in nodes):
@@ -462,17 +525,21 @@ def main():
     if not uid_match:
         raise SystemExit("Unable to identify the installed TwinSpace UID.")
     uid = uid_match.group(1)
+    attempt = SignInAttempt()
     try:
-        screen = play_store(uid)
+        screen = play_store(uid, attempt)
     except Failed as problem:
         screen = str(problem)
-    events = app_events(uid)
+    latest = app_events(uid)
+    if attempt.before is not None:
+        report("After request · " + (", ".join(sorted(latest)) or "none"))
+        report("Screens after request · " + (", ".join(sorted(attempt.screens)) or "none"))
+    events = attempt.combined(latest)
     result = outcome(screen, events, clone_focused())
     report("Observed · " + (", ".join(sorted(events)) or "no known log markers"))
     report("Result · " + result)
     if result != "EMAIL_SCREEN":
-        crash = adb("logcat", "--uid=" + uid, "-b", "crash", "-d", "-v", "brief")
-        report("Crash categories · " + (", ".join(sorted(crash_markers(crash))) or "none"))
+        report_crashes(uid, "After request" if attempt.before is not None else "Setup")
         if STAGE in ("cloned-play-store", "sign-in", "checking-info"):
             report("Clone visual check · " + visual_check())
         report("Last clone screen · " + (", ".join(sorted(screen_markers(LAST))) or "none"))

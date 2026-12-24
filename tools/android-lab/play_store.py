@@ -10,6 +10,13 @@ from xml.etree import ElementTree as ET
 HOST = "com.twinspace.cloner"
 STORE = "com.android.vending"
 SIGNALS = {
+    "SERVER_RESTART": r"UserManager service died|PackageManager service died|DeadObjectException",
+    "GMS_SELF_CHECK_ERROR": r"GmsCore self-check failed",
+    "SERVICE_CACHE_EMPTY": r"0 authenticators cached:",
+    "SERVER_NATIVE_CRASH": r"Fatal signal \d+.*cloner:black",
+    "GMS_PERMISSION_ERROR": r"SecurityException.*(?:com\.android\.vending|com\.google\.android\.gms)",
+    "GMS_MISSING_CLASS": r"ClassNotFoundException.*com\.google\.android\.",
+    "APP_PROCESS_ERROR": r"FATAL EXCEPTION:.*|ANR in com\.twinspace\.cloner",
     "NO_SPACES": r"getGmsInstalledList: no users found",
     "SPACE_READ_ERROR": r"getGmsInstalledList: (?:error|unexpected|isInstallGms failed)",
     "SPACE_SERVICE_ERROR": r"UserManager service (?:is null|died)|Exception in getUsers",
@@ -152,8 +159,8 @@ def login_result(nodes):
 
 
 def outcome(screen, events, in_clone):
-    for name in ("APP_CRASH", "NATIVE_CRASH", "CHECKIN_TIMEOUT", "PRE_ADD_ERROR",
-                 "CHECKIN_FAILED", "ACCOUNT_ERROR", "AUTHENTICATOR_MISSING"):
+    for name in ("APP_CRASH", "NATIVE_CRASH", "APP_PROCESS_ERROR", "CHECKIN_TIMEOUT", "PRE_ADD_ERROR",
+                 "CHECKIN_FAILED", "AUTHENTICATOR_MISSING", "ACCOUNT_ERROR"):
         if name in events:
             return name
     if screen == "EMAIL_SCREEN":
@@ -190,10 +197,12 @@ def play_store(uid):
     # Store may offer an explicit install of the missing services.
     until = time.monotonic() + 64
     accepted = False
+    manager = os.environ.get("LAB_SETUP") == "manager"
+    report("Setup · " + ("GMS Manager" if manager else "clone offer when available"))
     while time.monotonic() < until:
         nodes = snapshot()
         later = find(nodes, "Later", "Not now", "Don't allow", "Don’t allow")
-        if find(nodes, "Google services") and find(nodes, "Install") and not accepted:
+        if not manager and find(nodes, "Google services") and find(nodes, "Install") and not accepted:
             stage("install-offer")
             tap(find(nodes, "Install"))
             accepted = True
@@ -210,12 +219,17 @@ def play_store(uid):
         tap(wait_for("More options"))
         tap(wait_for("Setting"))
         stage("services")
-        tap(wait_for("GMS Manager"))
-        wait_for("#authenticatorStatus")
-        try:
-            toggle = wait_for("#checkbox", seconds=20)
-        except Failed:
-            raise Failed("GMS_SPACE_ROW_MISSING") from None
+        for visit in range(2):
+            tap(wait_for("GMS Manager"))
+            wait_for("#authenticatorStatus")
+            try:
+                toggle = wait_for("#checkbox", seconds=18)
+                break
+            except Failed:
+                if visit:
+                    raise Failed("GMS_SPACE_ROW_MISSING") from None
+                report("GMS Manager · list empty on first open, reopening once")
+                adb("shell", "input", "keyevent", "BACK")
         if toggle.get("checked") != "true":
             tap(toggle)
             stage("install-confirmation")
@@ -249,6 +263,8 @@ def play_store(uid):
             time.sleep(1)
         else:
             raise Failed("GMS_INSTALL_TIMEOUT")
+    setup_events = app_events(uid)
+    report("Setup markers · " + (", ".join(sorted(setup_events)) or "none"))
     stage("home")
     tile = wait_for("Google Play Store", "Play Store")
     if tile.get("package") != HOST:
@@ -268,6 +284,7 @@ def play_store(uid):
             if not clone_focused():
                 raise Failed("HOST_STORE_OPENED")
             stage("sign-in")
+            report("Before request · " + (", ".join(sorted(app_events(uid))) or "none"))
             tap(button)
             tapped = True
         elif not seen and any("checking info" in t for n in nodes for t in labels(n)):
@@ -282,16 +299,37 @@ def clone_focused():
                if "mCurrentFocus" in line or "mFocusedApp" in line)
 
 
+def screen_markers(nodes):
+    words = " ".join(v for node in nodes for v in labels(node))
+    markers = {name for name, term in {
+        "CHECKING_INFO": "checking info", "RETRY": "try again", "OFFLINE": "offline",
+        "NO_NETWORK": "network connection", "SIGN_IN": "sign in",
+        "UPDATING": "updating", "UPDATE_REQUIRED": "update google play services",
+        "EMAIL_LABEL": "email or phone", "HOME": "+ new space", "NOT_RESPONDING": "isn't responding",
+        "VERIFY_DEVICE": "verify", "ERROR_PAGE": "something went wrong"
+    }.items() if term in words}
+    if any(n.get("class", "").endswith("EditText") for n in nodes):
+        markers.add("INPUT")
+    if any(n.get("class", "").endswith("WebView") for n in nodes):
+        markers.add("WEB_VIEW")
+    if not nodes:
+        markers.add("NO_UI_DUMP")
+    return markers
+
+
 def native_reference():
     # Compare with the system Store on this same fresh AVD. No account
     # or text is entered here. This result never contributes to a pass.
     adb("shell", "am", "force-stop", HOST)
+    adb("logcat", "-c")
+    seen = set()
     adb("shell", "monkey", "-p", STORE, "-c", "android.intent.category.LAUNCHER", "1")
     until = time.monotonic() + 72
     tapped = False
     while time.monotonic() < until:
         nodes = snapshot()
         screen = login_result(nodes)
+        seen.update(screen_markers(nodes))
         if screen and not clone_focused():
             return screen
         button = find(nodes, "Sign in", "Add account")
@@ -299,6 +337,11 @@ def native_reference():
             tap(button)
             tapped = True
         time.sleep(0.6)
+    report("System screen markers · " + (", ".join(sorted(seen)) or "none"))
+    result = adb("shell", "pm", "list", "packages", "-U", "com.google.android.gms")
+    uid = re.search(r"package:com\.google\.android\.gms uid:(\d+)\b", result)
+    if uid:
+        report("System service markers · " + (", ".join(sorted(app_events(uid.group(1)))) or "none"))
     return "NO_EMAIL_SCREEN" if tapped else "NATIVE_START_UNAVAILABLE"
 
 
@@ -321,6 +364,7 @@ def main():
     report("Observed · " + (", ".join(sorted(events)) or "no known log markers"))
     report("Result · " + result)
     if result != "EMAIL_SCREEN":
+        report("Last clone screen · " + (", ".join(sorted(screen_markers(LAST))) or "none"))
         # Only non-personal UI control IDs, never field contents or raw logs.
         ids = {key(n) for n in LAST if n.get("package") in (HOST, "android")
                and re.fullmatch(r"[A-Za-z_]{1,44}", key(n))}

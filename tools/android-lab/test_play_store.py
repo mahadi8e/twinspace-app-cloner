@@ -1,5 +1,5 @@
 import unittest
-from play_store import login_result, signals, outcome
+from play_store import login_result, signals, outcome, screen_markers
 
 
 class AccountFlow(unittest.TestCase):
@@ -38,3 +38,27 @@ class AccountFlow(unittest.TestCase):
         self.assertEqual(signals("TS_ACCT: addAccount type=com.google secret.example@invalid"),
                          {"ACCOUNT_REQUEST"})
         self.assertEqual(signals("WindowOnBackDispatcher: cancel\nParcel: warning"), set())
+
+    def test_missing_authenticator_precedes_generic_account_error(self):
+        events = signals("TS_ACCT: bindToAuthenticator NO AUTHENTICATOR type=com.google\n"
+                         "TS_ACCT: Session.onError type=com.google")
+        self.assertEqual(outcome(None, events, True), "AUTHENTICATOR_MISSING")
+
+    def test_setup_and_authentication_are_separate(self):
+        progress = signals("AppsRepository: getVmInstallList: userId=0, total users=1\n"
+                           "TS_ACCT: GmsCore self-check: com.google authenticator FOUND")
+        self.assertEqual(progress, {"SPACE_PRESENT", "GMS_REGISTERED"})
+        self.assertEqual(outcome(None, progress, True), "NO_EMAIL_SCREEN")
+        self.assertEqual(outcome("EMAIL_SCREEN", progress, True), "CLONE_NOT_CONFIRMED")
+
+    def test_unavailable_space_diagnostics(self):
+        events = signals("GmsRepository: getGmsInstalledList: no users found after 3 attempts\n"
+                         "UserManager service is null, returning empty list")
+        self.assertEqual(events, {"NO_SPACES", "SPACE_SERVICE_ERROR"})
+        self.assertEqual(outcome("GMS_SPACE_ROW_MISSING", events, True), "GMS_SPACE_ROW_MISSING")
+
+    def test_only_screen_categories_are_reported(self):
+        nodes = [{"text": "Checking info…"}, {"text": "private@example.invalid"},
+                 {"class": "android.widget.EditText", "text": "12345"}]
+        self.assertEqual(screen_markers(nodes), {"CHECKING_INFO", "INPUT"})
+        self.assertEqual(screen_markers([]), {"NO_UI_DUMP"})

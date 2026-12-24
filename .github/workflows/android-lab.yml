@@ -11,6 +11,11 @@ on:
         description: "Successful main build run ID (blank for the latest)"
         required: false
         type: string
+      setup:
+        description: "Install Google services via the clone prompt or GMS Manager"
+        type: choice
+        options: [offer, manager]
+        default: offer
   push:
     branches: [main]
     paths: [".github/workflows/android-lab.yml", "tools/android-lab/**"]
@@ -73,5 +78,6 @@ jobs:
       - name: Test the clone on a clean Android 16 Play Store emulator
         if: steps.source.outputs.run_id
         env:
+          LAB_SETUP: ${{ inputs.setup || (github.event_name == 'push' && 'manager') || 'offer' }}
           LAB_RUNNER: ${{ runner.environment }}
         run: bash tools/android-lab/run.sh "$RUNNER_TEMP/twin-apk"

@@ -27,6 +27,14 @@ SIGNALS = {
     "SETUP_INCOMPLETE": r"GMS_SETUP_INCOMPLETE",
     "SETUP_REJECTED": r"GMS_SETUP_REJECTED",
     "NO_SPACES": r"getGmsInstalledList: no users found",
+    "SPACE_SERVICE_PENDING": r"GMS_SPACE_SERVICE_(?:DISCONNECTED|UNAVAILABLE)",
+    "STORE_LAUNCH_REQUEST": r"launchApk pkg=com\.android\.vending\b",
+    "STORE_SPLASH": r"LauncherActivity.onCreate\(\) for package: com\.android\.vending\b",
+    "DISPATCH_WAIT": r"Activity service unavailable, waiting for reconnect",
+    "DISPATCH_FAILED": r"Activity dispatch (?:failed|unavailable)",
+    "DISPATCH_SENT": r"Activity dispatch submitted",
+    "LAUNCH_TIMEOUT": r"Launch timed out for com\.android\.vending\b",
+    "MISSING_ACTIVITY": r"launchApk: no launch intent for pkg=|startActivityLocked: resolveInfo NULL",
     "SPACE_READ_ERROR": r"getGmsInstalledList: (?:error|unexpected|isInstallGms failed)",
     "SPACE_SERVICE_ERROR": r"UserManager service (?:is null|died)|Exception in getUsers",
     "SPACE_PRESENT": r"getVmInstallList: userId=\d+, total users=[1-9]",
@@ -188,6 +196,16 @@ USER_CALLS = set("""
     getUserRestrictions hasUserRestriction getUserProperties isUserRunning
     isUserOfType isUserSwitcherEnabled isHeadlessSystemUserMode isUserForeground
     isRestrictedProfile isDemoUser isAdminUser isSystemUser
+    getUserCount getUserCreationTime getUserAccount
+    getApplicationRestrictionsForUser getApplicationRestrictions getAccount
+    getProfileIdsExcludingHidden getProfileIdsWithDisabled getUserBadgeLabelResId
+    getMainUserId getUserIcon getUserIconBadgeResId getUserBadgeColor getUserStartRealtime
+    getUserUnlockRealtime isUserNameSet isUserAdmin isPreCreated isGuestUser
+    someUserHasAccount someUserHasSeedAccount isUserVisible isUserRunningOrStopping
+    isUserUnlockingOrUnlocked isSameProfileGroup isProfileOf
+    canAddMoreUsers canAddMoreProfilesToUser isUserAMonkey
+    getDefaultGuestRestrictions getUserRestrictionSources hasBaseUserRestriction
+    getUserSwitchability getUserPropertiesCopy getUserHandles getVisibleUsers getProfileParentId
     createContextAsUser createPackageContextAsUser bindServiceAsUser
     sendBroadcastAsUser registerReceiverAsUser startServiceAsUser
 """.split())
@@ -267,6 +285,10 @@ def report_crashes(uid, phase):
     groups = crash_groups(log)
     for group in groups[:8]:
         report(phase + " crash · " + ", ".join(group))
+        if ({"ACTIVITY_START", "API_USER", "PROCESS_SERVICES", "SECURITY_EXCEPTION"} <= set(group)
+                and {"PERMISSION_CREATE_USERS", "PERMISSION_MANAGE_USERS",
+                     "PERMISSION_QUERY_USERS"}.intersection(group)):
+            report(phase + " · Android denied a Play services user query at activity startup")
     if not groups:
         report(phase + " crash · " + (", ".join(sorted(crash_markers(log))) or "none"))
 
@@ -350,7 +372,8 @@ def login_result(nodes):
 
 
 def outcome(screen, events, in_clone):
-    for name in ("APP_CRASH", "NATIVE_CRASH", "APP_PROCESS_ERROR", "CHECKIN_TIMEOUT", "PRE_ADD_ERROR",
+    for name in ("APP_CRASH", "NATIVE_CRASH", "APP_PROCESS_ERROR", "DISPATCH_FAILED",
+                 "LAUNCH_TIMEOUT", "CHECKIN_TIMEOUT", "PRE_ADD_ERROR",
                  "CHECKIN_FAILED", "AUTHENTICATOR_MISSING", "ACCOUNT_ERROR"):
         if name in events:
             return name
@@ -383,6 +406,31 @@ class SignInAttempt:
         # Any earlier crash still fails the test. Only a fresh account request
         # can establish that the observed login belongs to this attempt.
         return (self.before - {"ACCOUNT_REQUEST", "AUTHENTICATOR_RETURNED"}) | latest
+
+
+def stable_store_tile():
+    # Installing services refreshes and may reorder the grid asynchronously.
+    # Check two consecutive layouts before tapping a moving target.
+    previous = None
+    until = time.monotonic() + 30
+    while time.monotonic() < until:
+        nodes = snapshot()
+        later = find(nodes, "Later", "Not now", "Don't allow", "Don’t allow")
+        if later and later.get("package") in (HOST, "com.android.permissioncontroller",
+                                              "com.google.android.permissioncontroller"):
+            previous = None
+            tap(later)
+            continue
+        tile = find(nodes, "Google Play Store", "Play Store")
+        if tile and tile.get("package") != HOST:
+            raise Failed("FOREIGN_PLAY_STORE_ICON")
+        bounds = (tile.get("bounds") if tile and find(nodes, "#spaceName")
+                  and tile.get("enabled") != "false" else None)
+        if bounds and previous == bounds:
+            return tile
+        previous = bounds
+        time.sleep(0.55)
+    raise Failed("CLONE_TILE_UNSTABLE")
 
 
 def play_store(uid, attempt):
@@ -483,10 +531,7 @@ def play_store(uid, attempt):
     setup_events = app_events(uid)
     report("Setup markers · " + (", ".join(sorted(setup_events)) or "none"))
     stage("home")
-    tile = wait_for("Google Play Store", "Play Store")
-    if tile.get("package") != HOST:
-        raise Failed("FOREIGN_PLAY_STORE_ICON")
-    tap(tile)
+    tap(stable_store_tile())
     stage("cloned-play-store")
     tapped = False
     seen = False

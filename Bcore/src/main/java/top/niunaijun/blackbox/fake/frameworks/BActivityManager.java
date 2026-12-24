@@ -7,6 +7,7 @@ import android.content.pm.ProviderInfo;
 import android.os.Bundle;
 import android.os.DeadObjectException;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.RemoteException;
 
 import top.niunaijun.blackbox.app.BActivityThread;
@@ -85,45 +86,28 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
     }
 
     public void startActivity(Intent intent, int userId) {
-        int retryCount = 0;
-        final int maxRetries = 3;
-        
-        while (retryCount < maxRetries) {
-            try {
-                IBActivityManagerService service = getService();
-                if (service != null) {
-                    service.startActivity(intent, userId);
-                    return; 
-                } else {
-                    Slog.w(TAG, "ActivityManager service is null, retry " + (retryCount + 1) + "/" + maxRetries);
-                    
-                    try {
-                        Thread.sleep(200 * (retryCount + 1)); 
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                }
-            } catch (DeadObjectException e) {
-                Slog.w(TAG, "ActivityManager service died, clearing cache and retrying " + (retryCount + 1) + "/" + maxRetries);
-                clearServiceCache(); 
-                try {
-                    Thread.sleep(100); 
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            } catch (RemoteException e) {
-                Slog.e(TAG, "RemoteException in startActivity", e);
-                break; 
-            } catch (Exception e) {
-                Slog.e(TAG, "Unexpected error in startActivity", e);
-                break;
+        tryStartActivity(intent, userId);
+    }
+
+    // A missing service has a two-second reconnect window. Retry the lookup
+    // once on a worker, never the launch itself after an uncertain reply.
+    public boolean tryStartActivity(Intent intent, int userId) {
+        try {
+            IBActivityManagerService service = getService();
+            if (service == null && Looper.myLooper() != Looper.getMainLooper()) {
+                Slog.w(TAG, "Activity service unavailable, waiting for reconnect");
+                Thread.sleep(RETRY_TIMEOUT_MS);
+                service = getService();
             }
-            retryCount++;
+            if (service == null || Thread.currentThread().isInterrupted()) return false;
+            service.startActivity(intent, userId);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (RemoteException | RuntimeException e) {
+            Slog.e(TAG, "Activity dispatch failed");
         }
-        
-        Slog.e(TAG, "Failed to start activity after " + maxRetries + " retries");
+        return false;
     }
 
     public int startActivityAms(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho, int requestCode, int flags, Bundle options) {

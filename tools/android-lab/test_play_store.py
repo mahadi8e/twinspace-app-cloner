@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch
-from play_store import SignInAttempt, crash_groups, security_sites
+from play_store import Failed, SignInAttempt, crash_groups, security_sites, stable_store_tile, HOST
 from play_store import login_result, signals, outcome, screen_markers, visual_markers, crash_markers
 
 
@@ -144,3 +144,20 @@ class AccountFlow(unittest.TestCase):
     def test_native_failure_does_not_disclose_file_paths(self):
         sample = 'UnsatisfiedLinkError: dlopen failed: library "/data/private/libother.so" not found'
         self.assertEqual(crash_markers(sample), {"LINK_ERROR", "MISSING_LIBRARY"})
+
+    def test_refresh_moves_store_before_tap(self):
+        def screen(bounds, package=HOST):
+            return [{"resource-id": "spaceName"},
+                    {"text": "Play Store", "bounds": bounds, "package": package}]
+        first, last = screen("[0,0][20,20]"), screen("[20,0][40,20]")
+        with patch("play_store.time.sleep"), patch("play_store.snapshot",
+                side_effect=[first, [], last, last]) as snap:
+            self.assertEqual(stable_store_tile(), last[1])
+            self.assertEqual(snap.call_count, 4)
+        with patch("play_store.snapshot", return_value=screen("[0,0][20,20]", "other")):
+            with self.assertRaisesRegex(Failed, "FOREIGN_PLAY_STORE_ICON"):
+                stable_store_tile()
+
+    def test_dispatch_failure_blocks_false_success(self):
+        events = signals("Activity dispatch unavailable")
+        self.assertEqual(outcome("EMAIL_SCREEN", events | {"ACCOUNT_REQUEST"}, True), "DISPATCH_FAILED")

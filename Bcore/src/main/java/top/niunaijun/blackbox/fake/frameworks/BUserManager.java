@@ -81,6 +81,13 @@ public class BUserManager extends BlackManager<IBUserManagerService> {
         }
     }
 
+    // A caller showing Space settings needs to distinguish an empty list
+    // from an unavailable server. Leave getUsers() unchanged for older callers.
+    public List<BUserInfo> getUsersIfAvailable() throws RemoteException {
+        IBUserManagerService service = getService();
+        return service == null ? null : service.getUsers();
+    }
+
     public List<BUserInfo> getUsers() {
         try {
             IBUserManagerService service = getService();

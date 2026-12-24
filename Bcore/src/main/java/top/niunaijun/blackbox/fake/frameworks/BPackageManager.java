@@ -45,7 +45,8 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     
     
     private boolean shouldUseFallbackMode() {
-        return transactionThrottler.getFailureCount() >= 2 || !isServiceHealthy();
+        // A cold cache by itself is not a failed lookup.
+        return transactionThrottler.getFailureCount() >= 2 || getService() == null;
     }
 
     

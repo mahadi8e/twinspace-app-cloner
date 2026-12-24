@@ -7,6 +7,7 @@ import kotlinx.coroutines.delay
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.system.user.BUserInfo
 import top.niunaijun.blackbox.fake.frameworks.BAccountManager
+import top.niunaijun.blackbox.fake.frameworks.BUserManager
 import top.niunaijun.blackbox.fake.frameworks.BlackManager
 import top.niunaijun.blackboxa.R
 import top.niunaijun.blackboxa.app.AppManager
@@ -24,21 +25,22 @@ class GmsRepository {
         val userList = arrayListOf<GmsBean>()
 
         try {
-            // BlackManager temporarily rejects new connections after a binder
-            // failure. Allow one read after that window, only for an empty list.
+            // A real empty Space list is definitive. During a server restart
+            // retry only a missing connection, respecting its backoff.
             var users: List<BUserInfo>? = null
-            val waits = longArrayOf(0, 300, BlackManager.RETRY_TIMEOUT_MS)
-            for ((index, wait) in waits.withIndex()) {
-                if (wait > 0) delay(wait)
+            for (attempt in 0..3) {
+                if (attempt > 0) delay(BlackManager.RETRY_TIMEOUT_MS)
                 try {
-                    users = BlackBoxCore.get().users
-                } catch (e: Exception) {
-                    Log.e(TAG, "getGmsInstalledList: error getting users, attempt " + (index + 1))
+                    users = BUserManager.get().getUsersIfAvailable()
+                    if (users != null) break
+                } catch (e: android.os.RemoteException) {
+                    Log.w(TAG, "GMS_SPACE_SERVICE_DISCONNECTED")
                 }
-                if (!users.isNullOrEmpty()) break
             }
-            if (users.isNullOrEmpty()) {
-                Log.w(TAG, "getGmsInstalledList: no users found after " + waits.size + " attempts")
+            if (users == null) {
+                Log.w(TAG, "GMS_SPACE_SERVICE_UNAVAILABLE")
+            } else if (users.isEmpty()) {
+                Log.w(TAG, "getGmsInstalledList: no users found")
             }
 
             users?.forEach {

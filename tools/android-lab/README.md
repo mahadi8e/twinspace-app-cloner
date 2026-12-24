@@ -13,7 +13,7 @@ The test stops before entering an account. The only text typed is the package se
 
 ## Reading a failed run
 
-Open the run summary and follow the build link to identify the APK under test. Check the last **Stage**, the observed markers and the **Result** together. Compare **Before request** with **After request** to distinguish an earlier startup crash from a sign-in failure. Crash categories are grouped by exception. Only a new account request after the tap can confirm the sign-in path. An unrelated startup crash still fails the overall stability check. Individual markers can have multiple causes.
+Open the run summary and follow the build link to identify the APK under test. Check the last **Stage**, the observed markers and the **Result** together. Compare **Before request** with **After request** to distinguish an earlier startup crash from a sign-in failure. Crash categories are grouped by exception. The lab reports known Android method and permission names, native loader error categories and any verifiable TwinSpace source locations. A listed permission describes an error and does not mean the app should request it. Only a new account request after the tap can confirm the sign-in path. An unrelated startup crash still fails the overall stability check. Individual markers can have multiple causes.
 
 | Result | What to check next |
 | --- | --- |
@@ -36,4 +36,4 @@ Run from the repository root with Python 3 and a JDK 17 or later.
 python3 -B -m unittest discover -s tools/android-lab -v
 ```
 
-The tests compile the real GMS setup logic with an in-memory Space service. They cover partial installs, missing host dependencies, retries, isolation and preservation of existing apps. The screen tests use synthetic labels and log fragments. Only the GitHub-hosted job starts an emulator.
+The tests compile the real GMS setup logic with an in-memory Space service. They cover partial installs, missing host dependencies, retries, isolation and preservation of existing apps. A simulated Binder exercises service death, delayed callbacks, cache invalidation and retry timing against the real service manager client. The screen tests use synthetic labels and log fragments. Only the GitHub-hosted job starts an emulator.

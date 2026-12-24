@@ -26,9 +26,9 @@ import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 
 import black.android.app.BRActivityThread;
@@ -109,7 +109,7 @@ public class BlackBoxCore extends ClientConfiguration {
         }
     }
     private ProcessType mProcessType;
-    private final Map<String, IBinder> mServices = new HashMap<>();
+    private final Map<String, IBinder> mServices = new ConcurrentHashMap<>();
     private Thread.UncaughtExceptionHandler mExceptionHandler;
     private ClientConfiguration mClientConfiguration;
     private final List<AppLifecycleCallback> mAppLifecycleCallbacks = new ArrayList<>();
@@ -117,7 +117,7 @@ public class BlackBoxCore extends ClientConfiguration {
     private final int mHostUid = Process.myUid();
     private final int mHostUserId = BRUserHandle.get().myUserId();
 
-    private boolean mServicesInitialized = false;
+    private volatile boolean mServicesInitialized = false;
     private long mLastServiceInitAttempt = 0;
     private static final long SERVICE_INIT_TIMEOUT_MS = 10000; 
     

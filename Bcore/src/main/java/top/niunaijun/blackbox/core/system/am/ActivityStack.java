@@ -1,10 +1,12 @@
 package top.niunaijun.blackbox.core.system.am;
 
+import android.Manifest;
 import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
@@ -145,16 +147,8 @@ public class ActivityStack {
             return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchModeFlags);
         }
         
-        // The host app does not hold REORDER_TASKS (signature|privileged),
-        // so the real system rejects moveTaskToFront and the whole launch
-        // fails. Bringing the task to front is best-effort: the activity
-        // start below brings it forward anyway. Never let this fail the
-        // launch.
-        try {
-            mAms.moveTaskToFront(taskRecord.id, 0);
-        } catch (Throwable t) {
-            Log.w(TAG, "moveTaskToFront denied (no REORDER_TASKS), continuing with the launch: " + t);
-        }
+        // A denied task reorder cannot count as a successful launch.
+        boolean movedToFront = tryMoveTaskToFront(taskRecord.id);
 
         boolean notStartToFront = false;
         if (clearTop || singleTop || clearTask) {
@@ -165,7 +159,7 @@ public class ActivityStack {
                 && ComponentUtils.intentFilterEquals(taskRecord.rootIntent, intent)
                 && taskRecord.rootIntent.getFlags() == intent.getFlags();
 
-        if (startTaskToFront)
+        if (startTaskToFront && movedToFront)
             return 0;
 
         ActivityRecord topActivityRecord = taskRecord.getTopActivityRecord();
@@ -268,6 +262,20 @@ public class ActivityStack {
         }
         return startActivityInSourceTask(intent,
                 resolvedType, resultTo, resultWho, requestCode, flags, options, userId, topActivityRecord, activityInfo, launchModeFlags);
+    }
+
+    private boolean tryMoveTaskToFront(int taskId) {
+        try {
+            if (mAms == null || BlackBoxCore.getContext().checkSelfPermission(
+                    Manifest.permission.REORDER_TASKS) != PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+            mAms.moveTaskToFront(taskId, 0);
+            return true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Task reorder unavailable, continuing normal launch");
+            return false;
+        }
     }
 
     private void deliverNewIntentLocked(ActivityRecord activityRecord, Intent intent) {

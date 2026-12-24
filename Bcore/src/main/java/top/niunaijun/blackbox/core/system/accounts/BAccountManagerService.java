@@ -216,7 +216,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     @Override
     public String getPassword(Account account, int userId) throws RemoteException {
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
-            Log.v(TAG, "getPassword: " + account
+            Log.v(TAG, "getPassword"
                     + ", caller's uid " + Binder.getCallingUid()
                     + ", pid " + Binder.getCallingPid());
         }
@@ -398,7 +398,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     public boolean removeAccountExplicitly(Account account, int userId) throws RemoteException {
         final int callingUid = Binder.getCallingUid();
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
-            Log.v(TAG, "removeAccountExplicitly: " + account
+            Log.v(TAG, "removeAccountExplicitly"
                     + ", caller's uid " + callingUid
                     + ", pid " + Binder.getCallingPid());
         }
@@ -428,7 +428,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             return;
         }
 
-        Slog.d(TAG, "Copying account " + account.toString()
+        Slog.d(TAG, "Copying account " + account.type
                 + " from user " + userFrom + " to user " + userTo);
         new Session(fromAccounts, response, account.type, false,
                 false , account.name,
@@ -636,11 +636,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                 false ) {
             @Override
             protected String toDebugString(long now) {
-                if (loginOptions != null) loginOptions.keySet();
                 return super.toDebugString(now) + ", getAuthToken"
-                        + ", " + account.toString()
+                        + ", " + account.type
                         + ", authTokenType " + authTokenType
-                        + ", loginOptions " + loginOptions
+                        + ", hasOptions=" + (loginOptions != null)
                         + ", notifyOnAuthFailure " + notifyOnAuthFailure;
             }
 
@@ -759,28 +758,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     public void addAccount(IAccountManagerResponse response, String accountType, String authTokenType, String[] requiredFeatures, boolean expectActivityLaunch, Bundle optionsIn, int userId) throws RemoteException {
         Log.d(TS_ACCT, "addAccount type=" + accountType + " user=" + userId + " expectLaunch=" + expectActivityLaunch);
         if ("com.google".equals(accountType)) {
-            // TwinSpace, 2026-11-29 (TS_ACCT): who is asking for a
-            // Google account, and with what? The caller is a guest
-            // (Play Store); the binder UID is the shared host UID,
-            // so resolve the package via the virtual PM (it falls
-            // back to the calling pid's process record).
-            int callingUid = Binder.getCallingUid();
-            int callingPid = Binder.getCallingPid();
-            String callingPackages = "unknown";
-            try {
-                String[] pkgs = mPms.getPackagesForUid(callingUid, userId);
-                callingPackages = Arrays.toString(pkgs);
-            } catch (Exception e) {
-                callingPackages = "lookup FAILED " + e;
-            }
-            Log.d(TS_ACCT, "addAccount caller type=" + accountType
-                    + " uid=" + callingUid
-                    + " pid=" + callingPid
-                    + " buid=" + BlackBoxCore.getCallingBUid()
-                    + " packages=" + callingPackages
-                    + " requiredFeatures=" + Arrays.toString(requiredFeatures)
-                    + " optionsNull=" + (optionsIn == null)
-                    + " optionsKeys=" + ((optionsIn == null) ? "null" : optionsIn.keySet()));
+            // Keep the event marker, never dump per-account options or caller details.
             logGmsSignInDiagnostics(userId);
         }
         if (response == null) throw new IllegalArgumentException("response is null");
@@ -813,7 +791,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             protected String toDebugString(long now) {
                 return super.toDebugString(now) + ", addAccount"
                         + ", accountType " + accountType
-                        + ", requiredFeatures " + Arrays.toString(requiredFeatures);
+                        + ", hasRequiredFeatures=" + (requiredFeatures != null);
             }
         }.bind();
     }
@@ -842,11 +820,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             }
             @Override
             protected String toDebugString(long now) {
-                if (loginOptions != null) loginOptions.keySet();
                 return super.toDebugString(now) + ", updateCredentials"
-                        + ", " + account.toString()
+                        + ", " + account.type
                         + ", authTokenType " + authTokenType
-                        + ", loginOptions " + loginOptions;
+                        + ", hasOptions=" + (loginOptions != null);
             }
         }.bind();
     }
@@ -894,8 +871,8 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             @Override
             protected String toDebugString(long now) {
                 return super.toDebugString(now) + ", confirmCredentials"
-                        + ", " + account.toString()
-                        + ", options " + options;
+                        + ", " + account.type
+                        + ", hasOptions=" + (options != null);
             }
         }.bind();
     }
@@ -1138,7 +1115,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         synchronized (accounts.lock) {
             BAccount bAccount = accounts.getAccount(account);
             if (bAccount != null) {
-                Slog.d(TAG, "skipping since insertExtra failed for key " + account);
+                Slog.d(TAG, "Skipping after insertExtra failed");
                 return false;
             }
             bAccount = accounts.addAccount(account);
@@ -1852,16 +1829,12 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                     | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                     | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION));
-            // TwinSpace, 2026-11-28 (TS_ACCT): log the full intent,
-            // component and resolve result so an "invalid intent"
-            // failure shows exactly why -- which activity, which
-            // package, whether it resolved at all.
-            Log.e(TS_ACCT, "checkKeyIntent type=" + mAccountType + " intent=" + intent + " component=" + intent.getComponent() + " action=" + intent.getAction() + " package=" + intent.getPackage() + " userId=" + mAccounts.userId);
+            // Authenticator intents may carry private data. Log the outcome only.
             long bid = Binder.clearCallingIdentity();
             try {
                 ResolveInfo resolveInfo = mPms.resolveActivity(intent, 0, null, mAccounts.userId);
                 if (resolveInfo == null) {
-                    Log.e(TS_ACCT, "checkKeyIntent FAILED type=" + mAccountType + " component=" + intent.getComponent() + " action=" + intent.getAction() + " (resolveActivity returned null for user " + mAccounts.userId + ")");
+                    Log.e(TS_ACCT, "checkKeyIntent FAILED type=" + mAccountType + " component=" + intent.getComponent() + " (resolveActivity returned null for user " + mAccounts.userId + ")");
                     return false;
                 }
                 Log.d(TS_ACCT, "checkKeyIntent OK type=" + mAccountType + " component=" + intent.getComponent() + " resolved=" + (resolveInfo.activityInfo != null ? resolveInfo.activityInfo.name : "null") + " pkg=" + (resolveInfo.activityInfo != null ? resolveInfo.activityInfo.packageName : "null"));
@@ -2026,8 +1999,6 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                     + " hasIntent=" + (result != null && result.containsKey(AccountManager.KEY_INTENT))
                     + " hasAccount=" + (result != null && result.containsKey(AccountManager.KEY_ACCOUNT_NAME))
                     + " errorCode=" + (result != null ? result.getInt(AccountManager.KEY_ERROR_CODE, -1) : -1)
-                    + " errorMsg=" + (result != null ? result.getString(AccountManager.KEY_ERROR_MESSAGE) : "null")
-                    + " keys=" + (result != null ? result.keySet() : "null")
                     + " elapsedMs=" + (SystemClock.elapsedRealtime() - mCreationTime));
             Intent intent = null;
             if (result != null) {
@@ -2060,7 +2031,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             }
             if (result != null
                     && (intent = result.getParcelable(AccountManager.KEY_INTENT)) != null) {
-                Log.d(TS_ACCT, "onResult KEY_INTENT type=" + mAccountType + " component=" + intent.getComponent() + " action=" + intent.getAction());
+                Log.d(TS_ACCT, "onResult KEY_INTENT type=" + mAccountType + " component=" + intent.getComponent());
                 if (!checkKeyIntent(
                         Binder.getCallingUid(),
                         intent)) {
@@ -2143,7 +2114,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             mHandler.removeCallbacks(mWatchdogRunnable);
             // TwinSpace, 2026-11-29 (TS_ACCT): onError was silent --
             // log it so a rejected/failed authenticator call shows.
-            Log.e(TS_ACCT, "Session.onError type=" + mAccountType + " code=" + errorCode + " msg=" + errorMessage + " elapsedMs=" + (SystemClock.elapsedRealtime() - mCreationTime));
+            Log.e(TS_ACCT, "Session.onError type=" + mAccountType + " code=" + errorCode + " elapsedMs=" + (SystemClock.elapsedRealtime() - mCreationTime));
             IAccountManagerResponse response = getResponseAndClose();
             if (response != null) {
                 if (Log.isLoggable(TAG, Log.VERBOSE)) {

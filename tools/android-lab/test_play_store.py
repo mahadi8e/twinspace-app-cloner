@@ -132,3 +132,15 @@ class AccountFlow(unittest.TestCase):
 
     def test_non_security_error_cannot_supply_a_security_site(self):
         self.assertFalse(security_sites("at android.app.ActivityManager.checkUidPermission(a:5)"))
+
+    def test_user_api_classification_only_reports_known_names(self):
+        block = """java.lang.SecurityException: needs MANAGE_USERS or
+            private@example.invalid android.permission.PRIVATE_DATA
+            at android.os.IUserManager$Stub$Proxy.getUserInfo(IUserManager.java:123)
+            at android.os.UserManager.untrustedValue(UserManager.java:172)"""
+        self.assertEqual(security_sites(block), {"PERMISSION_MANAGE_USERS",
+            "CALL_getUserInfo", "API_USER", "THROWN_BY_ANDROID"})
+
+    def test_native_failure_does_not_disclose_file_paths(self):
+        sample = 'UnsatisfiedLinkError: dlopen failed: library "/data/private/libother.so" not found'
+        self.assertEqual(crash_markers(sample), {"LINK_ERROR", "MISSING_LIBRARY"})

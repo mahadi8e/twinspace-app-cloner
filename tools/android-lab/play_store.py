@@ -133,6 +133,11 @@ CRASH_MARKERS = {
     "ACTIVITY_START": r"Unable to (?:start|instantiate) activity",
     "BINDER_DIED": r"DeadObjectException|DeadSystemException",
     "LINK_ERROR": r"UnsatisfiedLinkError|dlopen failed",
+    "MISSING_LIBRARY": r"library [^\n]+ not found|couldn.t find [^\n]+\.so",
+    "MISSING_SYMBOL": r"cannot locate symbol|no implementation found",
+    "LINK_NAMESPACE": r"not accessible for the namespace",
+    "ENGINE_LIBRARY": r"\blibblackbox\.so\b",
+    "ANDROID_RUNTIME_LIB": r"\blib(?:android_runtime|art|javacore)\.so\b",
     "ABI_MISMATCH": r"wrong ELF class|unexpected e_machine|is for EM_",
     "ILLEGAL_STATE": r"IllegalStateException",
     "BAD_ARGUMENT": r"IllegalArgumentException",
@@ -174,6 +179,28 @@ API_GROUPS = {
 }
 PROJECT = Path(__file__).resolve().parents[2]
 
+# Fixed names only. This lab observes platform decisions and never grants
+# permissions or substitutes another app's identity.
+USER_CALLS = set("""
+    getUserInfo getUserName isUserUnlocked getUserSerialNumber getUserHandle
+    isProfile isManagedProfile isQuietModeEnabled getUserProfiles getProfiles
+    getProfileParent getUsers getProfileIds getProfileType getUserType
+    getUserRestrictions hasUserRestriction getUserProperties isUserRunning
+    isUserOfType isUserSwitcherEnabled isHeadlessSystemUserMode isUserForeground
+    isRestrictedProfile isDemoUser isAdminUser isSystemUser
+    createContextAsUser createPackageContextAsUser bindServiceAsUser
+    sendBroadcastAsUser registerReceiverAsUser startServiceAsUser
+""".split())
+PERMISSIONS = set("""
+    MANAGE_USERS QUERY_USERS CREATE_USERS INTERACT_ACROSS_USERS
+    INTERACT_ACROSS_USERS_FULL INTERACT_ACROSS_PROFILES GET_ACCOUNTS
+    GET_ACCOUNTS_PRIVILEGED MANAGE_ACCOUNTS USE_CREDENTIALS MANAGE_PROFILE_AND_DEVICE_OWNERS
+    READ_PRIVILEGED_PHONE_STATE READ_PHONE_STATE READ_DEVICE_CONFIG
+    GET_APP_OPS_STATS PACKAGE_USAGE_STATS CHANGE_COMPONENT_ENABLED_STATE
+    UPDATE_DEVICE_STATS WRITE_SECURE_SETTINGS QUERY_ADVANCED_PROTECTION_MODE
+    MANAGE_DEVICE_ADMINS DUMP ACCESS_NETWORK_STATE READ_GSERVICES
+""".split())
+
 
 def security_sites(block):
     """Use only the SecurityException section, excluding outer wrapper frames."""
@@ -188,10 +215,14 @@ def security_sites(block):
                  "attribution", "profile", "policy", "not allowed", "untrusted", "invalid"):
         if re.search(r"\b" + word + r"\b", message):
             tags.add("DENIAL_" + word.replace(" ", "_").upper())
+    for name in PERMISSIONS.intersection(re.findall(r"\b[A-Z][A-Z_]+\b", message.upper())):
+        tags.add("PERMISSION_" + name)
     frames = re.findall(r"\bat ([\w.$]+)\(([^()\r\n]+)\)", cause)
     for symbol, location in frames[:25]:
         if symbol.startswith(("android.", "com.android.internal.", "com.android.server.")):
             parts = set(re.split(r"[.$]", symbol))
+            for name in parts.intersection(USER_CALLS):
+                tags.add("CALL_" + name)
             for key, names in API_GROUPS.items():
                 if parts.intersection(names.split()):
                     tags.add("API_" + key)

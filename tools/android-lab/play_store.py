@@ -89,6 +89,46 @@ def adb(*args, timeout=18):
         raise Failed("ADB_COMMAND_FAILED") from None
 
 
+# Look only at known exception types and fixed failure messages. Never emit
+# stack frames, arbitrary exception text or the crashed process's arguments.
+CRASH_MARKERS = {
+    "ANDROID_RUNTIME": r"FATAL EXCEPTION:",
+    "PROCESS_TWINSPACE": r"Process: com\.twinspace\.cloner\b",
+    "PROCESS_STORE": r"Process: com\.android\.vending\b",
+    "PROCESS_SERVICES": r"Process: com\.google\.android\.gms\b",
+    "PROCESS_FRAMEWORK": r"Process: com\.google\.android\.gsf\b",
+    "SECURITY_EXCEPTION": r"SecurityException\b",
+    "PERMISSION_DENIAL": r"Permission denial|requires .*permission|permission denied",
+    "PRIVILEGED_OPERATION": r"only (?:the )?system|privileged permission|signature permission",
+    "CALLER_IDENTITY": r"does not belong to|unknown calling package|does not match (?:the )?calling",
+    "PACKAGE_MISSING": r"NameNotFoundException",
+    "NULL_REFERENCE": r"NullPointerException",
+    "MISSING_METHOD": r"NoSuchMethod(?:Error|Exception)",
+    "MISSING_CLASS": r"NoClassDefFoundError|ClassNotFoundException",
+    "BAD_PARCEL": r"BadParcelableException|ParcelFormatException",
+    "BACKGROUND_LIMIT": r"ForegroundServiceStartNotAllowedException|BackgroundServiceStartNotAllowedException",
+    "PROVIDER_START": r"Unable to get provider|Failed to find provider",
+    "SERVICE_START": r"Unable to (?:start|create) service",
+    "APP_START": r"Unable to (?:instantiate|create) application",
+    "ACTIVITY_START": r"Unable to (?:start|instantiate) activity",
+    "BINDER_DIED": r"DeadObjectException|DeadSystemException",
+    "LINK_ERROR": r"UnsatisfiedLinkError|dlopen failed",
+    "ABI_MISMATCH": r"wrong ELF class|unexpected e_machine|is for EM_",
+    "ILLEGAL_STATE": r"IllegalStateException",
+    "BAD_ARGUMENT": r"IllegalArgumentException",
+    "ILLEGAL_ACCESS": r"IllegalAccess(?:Error|Exception)",
+    "SQLITE_ERROR": r"SQLite\w*Exception",
+    "OUT_OF_MEMORY": r"OutOfMemoryError",
+    "NATIVE_ABORT": r"SIGABRT|SIGSEGV",
+    "WEBVIEW": r"android\.webkit\.|org\.chromium\.",
+    "APP_FRAME": r"\bat top\.niunaijun\.blackboxa?\.",
+}
+
+
+def crash_markers(log):
+    return {tag for tag, pattern in CRASH_MARKERS.items() if re.search(pattern, log, re.I)}
+
+
 def app_events(uid):
     # Restrict even generic errors (such as a DNS timeout) to this app's UID.
     return signals(adb("logcat", "--uid=" + uid, "-b", "main", "-b", "crash", "-d", "-v", "brief"))
@@ -431,7 +471,9 @@ def main():
     report("Observed · " + (", ".join(sorted(events)) or "no known log markers"))
     report("Result · " + result)
     if result != "EMAIL_SCREEN":
-        if result == "NO_EMAIL_SCREEN":
+        crash = adb("logcat", "--uid=" + uid, "-b", "crash", "-d", "-v", "brief")
+        report("Crash categories · " + (", ".join(sorted(crash_markers(crash))) or "none"))
+        if STAGE in ("cloned-play-store", "sign-in", "checking-info"):
             report("Clone visual check · " + visual_check())
         report("Last clone screen · " + (", ".join(sorted(screen_markers(LAST))) or "none"))
         # Only non-personal UI control IDs, never field contents or raw logs.

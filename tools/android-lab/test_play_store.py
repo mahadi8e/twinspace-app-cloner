@@ -1,5 +1,5 @@
 import unittest
-from play_store import login_result, signals, outcome, screen_markers, visual_markers
+from play_store import login_result, signals, outcome, screen_markers, visual_markers, crash_markers
 
 
 class AccountFlow(unittest.TestCase):
@@ -70,3 +70,13 @@ class AccountFlow(unittest.TestCase):
         self.assertEqual(visual_markers("private@example.invalid"), "UNCLASSIFIED")
         self.assertEqual(outcome(None, {"ACCOUNT_REQUEST", "EMAIL_FORM_VISIBLE"}, True),
                          "NO_EMAIL_SCREEN")
+
+    def test_crash_report_omits_arbitrary_arguments(self):
+        sample = """FATAL EXCEPTION: main
+            Process: com.google.android.gms:background, PID: 42
+            java.lang.RuntimeException: Unable to create service xxx
+            Caused by: java.lang.SecurityException: Permission denial private@example.invalid
+            at top.niunaijun.blackbox.Example.run(Example.java:88)"""
+        self.assertEqual(crash_markers(sample),
+                         {"ANDROID_RUNTIME", "PROCESS_SERVICES", "SERVICE_START",
+                          "SECURITY_EXCEPTION", "PERMISSION_DENIAL", "APP_FRAME"})

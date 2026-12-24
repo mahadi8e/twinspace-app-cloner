@@ -343,6 +343,43 @@ def screen_markers(nodes):
     return markers
 
 
+def visual_markers(ocr):
+    """Only report coarse pre-login states. The visual check cannot pass a run."""
+    words = " ".join(ocr.lower().split()).replace("’", "'")
+    if any(s in words for s in ("something went wrong", "couldn't sign in",
+                                 "can't sign in", "couldn't connect")):
+        return "GOOGLE_ERROR_PAGE"
+    if "email or phone" in words and "forgot email" in words:
+        return "EMAIL_FORM_VISIBLE"
+    if "checking info" in words:
+        return "CHECKING_INFO"
+    if any(s in words for s in ("check your connection", "you're offline", "no internet",
+                                 "connection timed out", "network error", "try again")):
+        return "CONNECTION_OR_RETRY"
+    if "google play services" in words and "update" in words:
+        return "SERVICE_UPDATE"
+    if "sign in" in words and "google play" in words:
+        return "STORE_SIGN_IN"
+    return "UNCLASSIFIED"
+
+
+def visual_check():
+    # A WebView can be visible while UIAutomator returns an empty hierarchy.
+    # One local frame on an account-free AVD, piped to offline OCR. Do not
+    # log or retain the pixels or the recognized text.
+    try:
+        frame = subprocess.run(
+            ["adb", "-s", "emulator-5554", "exec-out", "screencap", "-p"],
+            timeout=8, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+        ocr = subprocess.run(
+            ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "11"],
+            timeout=12, input=frame.stdout, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, check=True)
+        return visual_markers(ocr.stdout.decode("utf8", "replace"))
+    except (OSError, subprocess.SubprocessError):
+        return "UNAVAILABLE"
+
+
 def native_reference():
     # Compare with the system Store on this same fresh AVD. No account
     # or text is entered here. This result never contributes to a pass.
@@ -363,6 +400,7 @@ def native_reference():
             tap(button)
             tapped = True
         time.sleep(0.6)
+    report("System visual check · " + visual_check())
     report("System screen markers · " + (", ".join(sorted(seen)) or "none"))
     result = adb("shell", "pm", "list", "packages", "-U", "com.google.android.gms")
     uid = re.search(r"package:com\.google\.android\.gms uid:(\d+)\b", result)
@@ -393,6 +431,8 @@ def main():
     report("Observed · " + (", ".join(sorted(events)) or "no known log markers"))
     report("Result · " + result)
     if result != "EMAIL_SCREEN":
+        if result == "NO_EMAIL_SCREEN":
+            report("Clone visual check · " + visual_check())
         report("Last clone screen · " + (", ".join(sorted(screen_markers(LAST))) or "none"))
         # Only non-personal UI control IDs, never field contents or raw logs.
         ids = {key(n) for n in LAST if n.get("package") in (HOST, "android")

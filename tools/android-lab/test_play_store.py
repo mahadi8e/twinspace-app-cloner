@@ -1,5 +1,5 @@
 import unittest
-from play_store import login_result, signals, outcome, screen_markers
+from play_store import login_result, signals, outcome, screen_markers, visual_markers
 
 
 class AccountFlow(unittest.TestCase):
@@ -62,3 +62,11 @@ class AccountFlow(unittest.TestCase):
                  {"class": "android.widget.EditText", "text": "12345"}]
         self.assertEqual(screen_markers(nodes), {"CHECKING_INFO", "INPUT"})
         self.assertEqual(screen_markers([]), {"NO_UI_DUMP"})
+
+    def test_visual_fallback_only_reports_categories(self):
+        self.assertEqual(visual_markers("Email or phone\nForgot email?"), "EMAIL_FORM_VISIBLE")
+        self.assertEqual(visual_markers("Something went wrong. email or phone. Forgot email?"),
+                         "GOOGLE_ERROR_PAGE")
+        self.assertEqual(visual_markers("private@example.invalid"), "UNCLASSIFIED")
+        self.assertEqual(outcome(None, {"ACCOUNT_REQUEST", "EMAIL_FORM_VISIBLE"}, True),
+                         "NO_EMAIL_SCREEN")

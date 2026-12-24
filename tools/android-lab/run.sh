@@ -15,6 +15,13 @@ if [[ ! -w /dev/kvm ]]; then
   sudo chgrp "$(id -gn)" /dev/kvm
   sudo chmod g+rw /dev/kvm
 fi
+# Optional local OCR for cases where the sign-in WebView exposes no UI text.
+# Install before the emulator boots. Infrastructure issues cannot turn into a pass.
+if ! command -v tesseract >/dev/null; then
+  (timeout 50 sudo apt-get -qq update &&
+    timeout 50 sudo apt-get -qq install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng) \
+    > "$RUNNER_TEMP/ocr-install.log" 2>&1 || echo "Visual fallback unavailable"
+fi
 echo "Preparing API 36 Google Play system image"
 "$tools" --install 'platform-tools' 'emulator' 'build-tools;36.0.0' "$image" > "$RUNNER_TEMP/sdk.log" 2>&1 || {
   tail -c 1500 "$RUNNER_TEMP/sdk.log"

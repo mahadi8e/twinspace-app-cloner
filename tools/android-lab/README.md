@@ -9,7 +9,7 @@
 3. Open the cloned Store and tap **Sign in**. A pass requires the email field, a TwinSpace account request and a TwinSpace foreground window. A recognized crash, check-in failure or missing signing metadata blocks a pass.
 4. On failure, compare with the system Play Store on the same disposable emulator when possible. This comparison never turns a clone failure into a pass.
 
-The test stops before entering an account. The only text typed is the package search term `vending` in the TwinSpace picker. The runner discards its virtual device. No UI dumps, screenshots or raw logcat are published. The workflow has read-only repository access and uses an already signed artifact.
+The test stops before entering an account. The only text typed is the package search term `vending` in the TwinSpace picker. If the field is missing, the lab can classify one screen locally with Tesseract on the empty emulator. This offline check reports only a fixed label, such as `EMAIL_FORM_VISIBLE` or `GOOGLE_ERROR_PAGE`. It cannot pass a run. The runner discards its virtual device. No UI dumps, screenshots or raw logcat are published. The workflow has read-only repository access and uses an already signed artifact.
 
 ## Reading a failed run
 

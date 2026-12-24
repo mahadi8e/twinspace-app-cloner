@@ -101,6 +101,11 @@ CRASH_MARKERS = {
     "PERMISSION_DENIAL": r"Permission denial|requires .*permission|permission denied",
     "PRIVILEGED_OPERATION": r"only (?:the )?system|privileged permission|signature permission",
     "CALLER_IDENTITY": r"does not belong to|unknown calling package|does not match (?:the )?calling",
+    "PACKAGE_UID": r"\bpackage\b.*\buid\b|\buid\b.*\bpackage\b",
+    "ATTRIBUTION": r"AttributionSource|attribution tag|attribution chain",
+    "CERTIFICATE_CHECK": r"GoogleSignatureVerifier|signatures? (?:do not match|mismatch|invalid)|GoogleCertificates",
+    "PLATFORM_BINDER": r"android\.os\.Parcel\.(?:createException|readException)",
+    "RESTRICTED_API": r"\bnot (?:allowed|permitted|authorized)\b|access denied",
     "TASK_REORDER": r"\bREORDER_TASKS\b",
     "PROTECTION_QUERY": r"\bQUERY_ADVANCED_PROTECTION_MODE\b",
     "RECEIVER_REGISTRATION": r"RECEIVER_(?:NOT_)?EXPORTED|registerReceiver",
@@ -140,6 +145,79 @@ CRASH_MARKERS = {
 }
 
 
+# Only emit fixed Android API categories and source locations present in
+# this checkout. Never print an arbitrary exception message or stack line.
+API_GROUPS = {
+    "ACTIVITY": "IActivityTaskManager IActivityManager ActivityTaskManager ActivityManager",
+    "SERVICE_BIND": "bindService bindIsolatedService unbindService",
+    "CONTENT": "ContentResolver ContentProvider IContentProvider ContentProviderProxy",
+    "PERMISSIONS": "PermissionManager IPermissionManager enforceCallingPermission checkPermission",
+    "IDENTITY": "checkPackage checkCallingPackage enforceCallingPackage enforcePackageName",
+    "USER": "IUserManager UserManager getUserInfo",
+    "TELEPHONY": "ITelephony ISub TelephonyManager SubscriptionManager",
+    "NETWORK": "IConnectivityManager ConnectivityManager WifiManager IWifiManager",
+    "STORAGE": "StorageManager IStorageManager",
+    "SCHEDULER": "IJobScheduler JobSchedulerImpl IAlarmManager AlarmManager",
+    "LOCATION": "LocationManager ILocationManager",
+    "AUTH": "IAccountManager AccountManager CredentialManager ICredentialManager",
+    "INTENT": "PendingIntent IntentSender",
+    "PACKAGE": "PackageManager ApplicationPackageManager PackageInstaller",
+    "START": "startActivity startActivityForResult startActivityAsUser",
+    "CONTEXT": "ContextImpl ContextWrapper",
+    "HARDWARE": "ISensorPrivacyManager SensorPrivacyManager BluetoothAdapter BluetoothManager",
+    "APP_METADATA": "DeviceConfig DevicePolicyManager IDevicePolicyManager",
+    "SETTINGS": "Settings SettingsProvider",
+    "INPUT": "InputMethodManager IInputMethodManager InputManager",
+    "NOTIFICATIONS": "NotificationManager INotificationManager",
+    "UI_MODE": "UiModeManager IUiModeManager DisplayManager IDisplayManager",
+    "MEDIA": "MediaRouter MediaSessionManager AudioManager IAudioService",
+}
+PROJECT = Path(__file__).resolve().parents[2]
+
+
+def security_sites(block):
+    """Use only the SecurityException section, excluding outer wrapper frames."""
+    tags = set()
+    if "SecurityException" not in block:
+        return tags
+    cause = block.rsplit("SecurityException", 1)[-1]
+    message = cause.split("\n", 1)[0].lower()
+    message = re.sub(r"\S+@\S+|https?://\S+", "", message)
+    for word in ("uid", "package", "permission", "signature", "caller", "exported",
+                 "certificate", "denied", "requires", "identity", "privileged", "owner",
+                 "attribution", "profile", "policy", "not allowed", "untrusted", "invalid"):
+        if re.search(r"\b" + word + r"\b", message):
+            tags.add("DENIAL_" + word.replace(" ", "_").upper())
+    frames = re.findall(r"\bat ([\w.$]+)\(([^()\r\n]+)\)", cause)
+    for symbol, location in frames[:25]:
+        if symbol.startswith(("android.", "com.android.internal.", "com.android.server.")):
+            parts = set(re.split(r"[.$]", symbol))
+            for key, names in API_GROUPS.items():
+                if parts.intersection(names.split()):
+                    tags.add("API_" + key)
+        if symbol.startswith("top.niunaijun.blackbox"):
+            match = re.fullmatch(r"([A-Za-z]\w{0,55}\.(?:java|kt)):(\d{1,5})", location)
+            if not match:
+                continue
+            name, number = match.groups()
+            package = symbol.rsplit(".", 2)[0].split(".")
+            for module in ("app", "Bcore"):
+                source = PROJECT.joinpath(module, "src/main/java", *package, name)
+                if source.is_file() and 0 < int(number) <= len(source.read_bytes().splitlines()):
+                    tags.add("SOURCE_" + name + "_" + number)
+    if frames:
+        origin = frames[0][0]
+        if origin.startswith("android."):
+            tags.add("THROWN_BY_ANDROID")
+        elif origin.startswith("top.niunaijun.blackbox"):
+            tags.add("THROWN_BY_TWINSPACE")
+        elif origin.startswith(("com.google.", "com.android.vending.")):
+            tags.add("THROWN_BY_GOOGLE")
+        else:
+            tags.add("ORIGIN_UNCONFIRMED")
+    return tags
+
+
 def crash_markers(log):
     return {tag for tag, pattern in CRASH_MARKERS.items() if re.search(pattern, log, re.I)}
 
@@ -149,7 +227,7 @@ def crash_groups(log):
     groups = set()
     for block in re.split(r"(?=FATAL EXCEPTION:)", log):
         if block.startswith("FATAL EXCEPTION:"):
-            groups.add(tuple(sorted(crash_markers(block))))
+            groups.add(tuple(sorted(crash_markers(block) | security_sites(block))))
     return sorted(groups)
 
 
@@ -397,6 +475,8 @@ def play_store(uid, attempt):
             attempt.start(uid)
             tap(button)
             tapped = True
+            # Slow starts must not consume the time needed by the sign-in flow.
+            until = time.monotonic() + 95
         elif not seen and any("checking info" in t for n in nodes for t in labels(n)):
             seen = True
             stage("checking-info")
@@ -534,6 +614,7 @@ def main():
     if attempt.before is not None:
         report("After request · " + (", ".join(sorted(latest)) or "none"))
         report("Screens after request · " + (", ".join(sorted(attempt.screens)) or "none"))
+        report("Sign-in phase · " + outcome(screen, latest, clone_focused()))
     events = attempt.combined(latest)
     result = outcome(screen, events, clone_focused())
     report("Observed · " + (", ".join(sorted(events)) or "no known log markers"))

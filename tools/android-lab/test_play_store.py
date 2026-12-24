@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch
-from play_store import SignInAttempt, crash_groups
+from play_store import SignInAttempt, crash_groups, security_sites
 from play_store import login_result, signals, outcome, screen_markers, visual_markers, crash_markers
 
 
@@ -119,3 +119,16 @@ class AccountFlow(unittest.TestCase):
         self.assertEqual(attempt.before, {"APP_PROCESS_ERROR"})
         self.assertEqual(attempt.combined({"ACCOUNT_REQUEST", "APP_PROCESS_ERROR"}),
                          {"ACCOUNT_REQUEST", "APP_PROCESS_ERROR"})
+
+    def test_security_sites_exclude_untrusted_text_and_outer_frames(self):
+        block = """at android.os.UserManager.getUserInfo(UserManager.java:15)
+        Caused by: java.lang.SecurityException: Package private@example.invalid and UID 999
+          at android.os.Parcel.createExceptionOrNull(Parcel.java:300)
+          at android.app.IActivityTaskManager$Stub$Proxy.startActivity(Unknown Source)
+          at top.niunaijun.blackbox.core.GmsCore.installGApps(GmsCore.java:70)
+          at top.niunaijun.blackbox.core.Foreign.test(Secrets.java:10)"""
+        self.assertEqual(security_sites(block), {"API_START", "API_ACTIVITY",
+            "DENIAL_PACKAGE", "DENIAL_UID", "SOURCE_GmsCore.java_70", "THROWN_BY_ANDROID"})
+
+    def test_non_security_error_cannot_supply_a_security_site(self):
+        self.assertFalse(security_sites("at android.app.ActivityManager.checkUidPermission(a:5)"))

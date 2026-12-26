@@ -52,7 +52,10 @@ SIGNALS = {
     "UNTRUSTED_LAUNCHER": r"untrusted launcher: com\.twinspace\.cloner",
     "AUTHENTICATOR_MISSING": r"NO AUTHENTICATOR type=com.google",
     "ACCOUNT_REQUEST": r"TS_ACCT.*addAccount type=com.google",
-    "AUTHENTICATOR_RETURNED": r"onResult KEY_INTENT type=com.google",
+    "AUTHENTICATOR_CALLED": r"TS_ACCT[^\n]*IAccountAuthenticator\.addAccount type=com\.google\b",
+    "AUTHENTICATOR_RETURNED": r"onResult KEY_INTENT type=com\.google\b",
+    "ACCOUNT_UI_RESOLVED": r"onResult checkKeyIntent OK type=com\.google\b",
+    "ACCOUNT_UI_REJECTED": r"onResult checkKeyIntent FAILED type=com\.google\b",
     "ACCOUNT_ERROR": r"Session.onError type=com.google|addAccount failed",
     "NO_CALLBACK": r"NO CALLBACK type=com.google",
     "CHECKIN_UNAVAILABLE": r"Unable to fetch checkin consistency token",
@@ -374,7 +377,7 @@ def login_result(nodes):
 def outcome(screen, events, in_clone):
     for name in ("APP_CRASH", "NATIVE_CRASH", "APP_PROCESS_ERROR", "DISPATCH_FAILED",
                  "LAUNCH_TIMEOUT", "CHECKIN_TIMEOUT", "PRE_ADD_ERROR",
-                 "CHECKIN_FAILED", "AUTHENTICATOR_MISSING", "ACCOUNT_ERROR"):
+                 "CHECKIN_FAILED", "AUTHENTICATOR_MISSING", "ACCOUNT_UI_REJECTED", "ACCOUNT_ERROR"):
         if name in events:
             return name
     if screen == "EMAIL_SCREEN":
@@ -405,7 +408,8 @@ class SignInAttempt:
             return latest
         # Any earlier crash still fails the test. Only a fresh account request
         # can establish that the observed login belongs to this attempt.
-        return (self.before - {"ACCOUNT_REQUEST", "AUTHENTICATOR_RETURNED"}) | latest
+        return (self.before - {"ACCOUNT_REQUEST", "AUTHENTICATOR_CALLED", "AUTHENTICATOR_RETURNED",
+                               "ACCOUNT_UI_RESOLVED", "ACCOUNT_UI_REJECTED"}) | latest
 
 
 def stable_store_tile():
@@ -668,6 +672,65 @@ def native_reference():
     return "NO_EMAIL_SCREEN" if tapped else "NATIVE_START_UNAVAILABLE"
 
 
+SETTINGS = "com.android.settings"
+PLAY_SERVICES = "com.google.android.gms"
+
+
+def window_owner():
+    for line in adb("shell", "dumpsys", "window").splitlines():
+        if "mCurrentFocus=" in line:
+            for pkg in (PLAY_SERVICES, SETTINGS):
+                if " " + pkg + "/" in line:
+                    return pkg
+    return None
+
+
+def settings_reference():
+    """Open Android's public Add account UI on the disposable AVD. No credentials."""
+    adb("shell", "am", "force-stop", HOST)
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    adb("logcat", "-c")
+    started = adb("shell", "am", "start", "-W", "-a", "android.settings.ADD_ACCOUNT_SETTINGS",
+                  "-p", SETTINGS, "--esa", "account_types", "com.google", timeout=25)
+    if not re.search(r"(?m)^Status: ok\s*$", started) or "Error:" in started:
+        return "SETTINGS_UNAVAILABLE"
+
+    seen = set()
+    picked = False
+    entered = False
+    result = "NO_EMAIL_SCREEN"
+    until = time.monotonic() + 66
+    while time.monotonic() < until:
+        nodes = snapshot()
+        owner = window_owner()
+        if owner == PLAY_SERVICES:
+            entered = True
+            ui = [node for node in nodes if node.get("package") == PLAY_SERVICES]
+            seen.update(screen_markers(ui))
+            screen = login_result(ui)
+            if screen:
+                result = screen
+                break
+        elif owner == SETTINGS and not picked and not entered:
+            # Some images still show the provider list after the type filter.
+            provider = find(nodes, "Google")
+            if (provider and provider.get("package") == SETTINGS
+                    and provider.get("enabled") != "false" and find(nodes, "Add account")):
+                tap(provider)
+                picked = True
+        time.sleep(0.7)
+    report("Settings screen markers · " + (", ".join(sorted(seen)) or "none"))
+    if not entered:
+        return "GOOGLE_UI_UNCONFIRMED"
+    packages = adb("shell", "pm", "list", "packages", "-U", PLAY_SERVICES)
+    uid = re.search(r"package:com\.google\.android\.gms uid:(\d+)\b", packages)
+    if uid:
+        report("Settings service markers · " + (", ".join(sorted(app_events(uid.group(1)))) or "none"))
+    if result == "NO_EMAIL_SCREEN" and window_owner() == PLAY_SERVICES:
+        report("Settings visual check · " + visual_check())
+    return result
+
+
 def main():
     if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("LAB_RUNNER") != "github-hosted"
             or os.environ.get("ANDROID_SERIAL") != "emulator-5554"
@@ -712,6 +775,10 @@ def main():
             report("System Store reference · " + native_reference())
         except Failed:
             report("System Store reference · UNAVAILABLE")
+        try:
+            report("Android Add account reference · " + settings_reference())
+        except Failed:
+            report("Android Add account reference · UNAVAILABLE")
         return 1
     report("Stopped before entering an account. Login and password verification were not tested.")
     return 0
